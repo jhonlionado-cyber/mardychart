@@ -68,8 +68,9 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false }, store.get('ind', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
+  sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
   mcfg: Object.assign({ obk: 1.5, strongK: 2.5, tol: 0.25, bins: 40, onlyStrong: false }, store.get('mcfg', {})),   // smart money: OB impulse (x ATR), strong OB (x ATR), equal-level tolerance (x ATR), profile rows, only strong OBs
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
   scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
@@ -534,6 +535,28 @@ function drawLiq() {
   ctx.restore();
 }
 
+// Buy / sell signals: Stochastic (kl, ks, ds) leaving its extreme zone + Momentum (ml) turning the same way.
+// BUY: %K was <= lo within the last `look` candles, %K crosses up through %D, momentum is rising.  SELL: mirror image at >= hi.
+// Only closed candles are used, so a signal never repaints.
+function computeSig(d, c) {
+  const n = d.length, end = S.m.p === 'fx' ? n : n - 1;
+  const raw = d.map((b, i) => {
+    if (i < c.kl - 1) return null; let hh = -Infinity, ll = Infinity;
+    for (let j = i - c.kl + 1; j <= i; j++) { if (d[j].high > hh) hh = d[j].high; if (d[j].low < ll) ll = d[j].low; }
+    return hh === ll ? 50 : (b.close - ll) / (hh - ll) * 100;
+  });
+  const K = smaN(raw, c.ks), D = smaN(K, c.ds), M = d.map((b, i) => i >= c.ml ? b.close - d[i - c.ml].close : null), sigs = [];
+  for (let i = 1; i < end; i++) {
+    if (K[i] == null || D[i] == null || K[i - 1] == null || D[i - 1] == null || M[i] == null || M[i - 1] == null) continue;
+    let zLo = false, zHi = false;
+    for (let j = Math.max(0, i - c.look + 1); j <= i; j++) if (K[j] != null) { if (K[j] <= c.lo) zLo = true; if (K[j] >= c.hi) zHi = true; }
+    const up = K[i - 1] <= D[i - 1] && K[i] > D[i], dn = K[i - 1] >= D[i - 1] && K[i] < D[i];
+    if (zLo && up && (!c.needMom || M[i] > M[i - 1])) sigs.push({ i, dir: 1 });
+    else if (zHi && dn && (!c.needMom || M[i] < M[i - 1])) sigs.push({ i, dir: -1 });
+  }
+  const markers = sigs.slice(-25).map(x => ({ time: d[x.i].time, position: x.dir > 0 ? 'belowBar' : 'aboveBar', color: x.dir > 0 ? '#00e676' : '#ff1744', shape: x.dir > 0 ? 'arrowUp' : 'arrowDown', text: x.dir > 0 ? 'BUY' : 'SELL' }));
+  return { K, D, M, sigs, markers, end };
+}
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
   for (let i = 0; i < c.length; i++) {
@@ -616,6 +639,15 @@ function syncIndicators() {
     const arr = [k, dl]; arr.star = new StarPrimitive(); k.attachPrimitive(arr.star);
     return arr;
   });
+  ensure('sig', S.ind.sig, () => {
+    const p = chart.panes().length, rng = { autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) };
+    const k = line('#42a5f5', Object.assign({ lastValueVisible: true }, rng), p), dl = line('#ff9800', rng, p);
+    k.createPriceLine({ price: S.sgc.lo, color: '#26a69acc', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '' });
+    k.createPriceLine({ price: S.sgc.hi, color: '#ef5350cc', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '' });
+    const m = line('#ffd54f', { lineWidth: 1.5, lastValueVisible: true, title: 'Mom' + S.sgc.ml }, p + 1);
+    m.createPriceLine({ price: 0, color: '#8693a5aa', lineStyle: 2, lineWidth: 1, axisLabelVisible: false, title: '' });
+    return [k, dl, m];
+  });
   const np = chart.panes().length;
   chart.panes().forEach((p, i) => p.setStretchFactor(i === 0 ? (np === 1 ? 1 : np === 2 ? 3 : 3.2) : 1));
   fillIndicators();
@@ -656,6 +688,11 @@ function fillIndicators() {
   } else { S.sc = null; hideScalpUI(); }
   if (S.ind.brk) { const br = S.brk = computeBreakouts(d, S.bcfg); mk.push(...br.markers); notifyBrk(br); dirty = true; } else S.brk = null;
   if (S.ind.tl) { const tl = S.tl = computeTrend(d, S.bcfg.pv); mk.push(...tl.markers); notifyTl(tl); dirty = true; } else S.tl = null;
+  if (IS.sig) {
+    const g = S.sg = computeSig(d, S.sgc);
+    IS.sig[0].setData(pts(g.K)); IS.sig[1].setData(pts(g.D)); IS.sig[2].setData(pts(g.M));
+    mk.push(...g.markers); notifySig(g);
+  } else S.sg = null;
   if (S.ind.liq) { const q = S.liq = computeLiquidity(d, S.bcfg.pv, S.mcfg.tol); mk.push(...q.markers); } else S.liq = null;
   if (S.ind.ob) S.ob = computeOB(d, S.mcfg, S.bcfg.pv); else S.ob = null;
   if (S.ind.weak) { const w = S.weak = computeWeak(d, S.bcfg.pv); mk.push(...w.markers); } else S.weak = null;
@@ -838,7 +875,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
+    S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker();
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -1409,6 +1446,33 @@ function notifyBrk(br) {                         // toast when a breakout prints
   if (S.brkSeen === undefined) { S.brkSeen = key; return; }
   if (key && key !== S.brkSeen) { S.brkSeen = key; toast(`${m.dir > 0 ? 'Breakout UP (green)' : 'Breakdown (red)'} ${S.symbol} ${S.tf} @ ${fmtP(m.p)} · ${m.weak ? 'weak candle' : 'strong candle'}`); }
 }
+function beepSig(buy) {
+  if (!S.sgc.sound) return;
+  try {
+    const A = window.AudioContext || window.webkitAudioContext, c = new A(), g = c.createGain(); g.connect(c.destination);
+    [buy ? 660 : 880, buy ? 880 : 660].forEach((f, k) => {
+      const o = c.createOscillator(); o.type = 'sine'; o.frequency.value = f; o.connect(g);
+      const t = c.currentTime + k * 0.22; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      o.start(t); o.stop(t + 0.21);
+    });
+  } catch {}
+}
+let sigTimer = 0;
+function fireSig(x) {
+  const b = S.data[x.i], buy = x.dir > 0, g = S.sg, tm = new Date(b.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const el = $('#sig-banner'); if (!el) return;
+  el.className = buy ? 'buy' : 'sell';
+  el.innerHTML = `<div><b>${buy ? '▲ BUY' : '▼ SELL'}</b> signal · ${S.symbol} ${S.tf} · ${fmtP(b.close)}<small>Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} (${g.K[x.i].toFixed(1)}) crossed ${buy ? 'up' : 'down'} from the ${buy ? S.sgc.lo : S.sgc.hi} zone · Momentum ${S.sgc.ml} ${buy ? 'rising' : 'falling'} · candle closed ${tm}</small></div><button aria-label="Dismiss">✕</button>`;
+  el.hidden = false; clearTimeout(sigTimer); sigTimer = setTimeout(() => { el.hidden = true; }, 10 * 60000);
+  beepSig(buy);
+  if (S.sgc.notify && window.Notification && Notification.permission === 'granted') { try { new Notification(`${buy ? 'BUY' : 'SELL'} signal ${S.symbol} ${S.tf}`, { body: `${fmtP(b.close)} · Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} + Momentum ${S.sgc.ml}` }); } catch {} }
+}
+function notifySig(g) {                          // alert when a signal prints on the newest closed candle
+  const x = g.sigs[g.sigs.length - 1], key = x && x.i === g.end - 1 ? S.symbol + S.tf + S.data[x.i].time : null;
+  if (S.sigSeen === undefined) { S.sigSeen = key; return; }
+  if (key && key !== S.sigSeen) { S.sigSeen = key; fireSig(x); }
+}
+const SG_FIELDS = [['kl', 'Stochastic %K length', 2, 1], ['ks', '%K smoothing', 1, 1], ['ds', '%D smoothing', 1, 1], ['lo', 'Oversold level', 0, 1], ['hi', 'Overbought level', 50, 1], ['ml', 'Momentum length', 1, 1], ['look', 'Zone lookback (bars)', 1, 1]];
 const SM_FIELDS = [['obk', 'Order block: impulse >= x ATR', 0.5, 0.1], ['strongK', 'Strong OB: impulse >= x ATR', 1, 0.1], ['tol', 'Equal highs/lows tolerance (x ATR)', 0.05, 0.05], ['bins', 'Volume profile rows', 10, 1]];
 const BK_FIELDS = [['pv', 'Swing strength (bars each side)', 2, 1], ['wk', 'Weak candle: body < x ATR', 0.1, 0.1], ['maxLines', 'Active lines per side', 1, 1]];
 function notifyScalp(sc) {                       // toast when a fresh signal appears on the newest closed candle
@@ -1454,6 +1518,20 @@ function buildHeader() {
     else { const f = SC_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'showLast') v = Math.min(50, Math.round(v)); if (st1(f)) v = Math.round(v); S.scfg[k] = v; t.value = v; }
     store.set('scfg', S.scfg); fillIndicators();
   });
+  $('#sg-grid').innerHTML = SG_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sg="${k}" min="${mn}" step="${st}" value="${S.sgc[k]}"></label>`).join('') +
+    `<label class="chk"><input type="checkbox" data-sg="needMom"${S.sgc.needMom ? ' checked' : ''}> Require momentum to confirm</label><label class="chk"><input type="checkbox" data-sg="sound"${S.sgc.sound ? ' checked' : ''}> Alert sound</label><label class="chk"><input type="checkbox" data-sg="notify"${S.sgc.notify && window.Notification && Notification.permission === 'granted' ? ' checked' : ''}> Browser notification</label>`;
+  $('#sg-grid').addEventListener('change', e => {
+    const t = e.target, k = t.dataset.sg; if (!k) return;
+    if (t.type === 'checkbox') {
+      S.sgc[k] = t.checked;
+      if (k === 'notify' && t.checked) {
+        if (!('Notification' in window)) { S.sgc.notify = t.checked = false; }
+        else if (Notification.permission === 'denied') { S.sgc.notify = t.checked = false; toast('Notifications are blocked for this site in your browser settings'); }
+        else if (Notification.permission === 'default') Notification.requestPermission().then(p => { S.sgc.notify = t.checked = p === 'granted'; store.set('sgc', S.sgc); });
+      }
+    } else { const f = SG_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'lo') v = Math.min(v, 49); if (k === 'hi') v = Math.min(v, 100); S.sgc[k] = Math.round(v); t.value = S.sgc[k]; if (k === 'lo' || k === 'hi' || k === 'ml') dropInd('sig'); }
+    store.set('sgc', S.sgc); S.sigSeen = undefined; syncIndicators();
+  });
   $('#sm-grid').innerHTML = SM_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sm="${k}" min="${mn}" step="${st}" value="${S.mcfg[k]}"></label>`).join('') +
     `<label class="chk"><input type="checkbox" data-sm="onlyStrong"${S.mcfg.onlyStrong ? ' checked' : ''}> Show only strong order blocks</label>`;
   $('#sm-grid').addEventListener('change', e => {
@@ -1472,6 +1550,7 @@ function buildHeader() {
   });
   menu.querySelectorAll('input[data-cfg]').forEach(i => { const v = S.cfg[i.dataset.cfg]; i.value = v == null ? '' : v; });
   $('#err-retry').addEventListener('click', () => load(true));
+  $('#sig-banner').addEventListener('click', e => { if (e.target.closest('button')) $('#sig-banner').hidden = true; });
   document.addEventListener('click', () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); });
 
   $('#btn-theme').addEventListener('click', () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; store.set('theme', S.theme); applyTheme(); });
@@ -1574,6 +1653,8 @@ function analyze() {
 
   const ST = stoch(d), sk = ST.k[n], sdv = ST.d[n];
   if (sk != null) add('Stochastic (14,3,3)', `%K ${sk.toFixed(1)} · %D ${sdv.toFixed(1)}${sk <= S.cfg.slo ? ` · swing-low zone (≤${S.cfg.slo})` : sk >= S.cfg.shi ? ` · swing-high zone (≥${S.cfg.shi})` : sk > sdv ? ' · %K above %D' : ' · %K below %D'}`, 0, false);
+  const sg = computeSig(d, S.sgc), lastSig = sg.sigs[sg.sigs.length - 1];
+  add(`Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} + Mom ${S.sgc.ml}`, `%K ${sg.K[n] == null ? '-' : sg.K[n].toFixed(1)} · %D ${sg.D[n] == null ? '-' : sg.D[n].toFixed(1)} · Mom ${sg.M[n] == null ? '-' : fmtP(sg.M[n])} · ${lastSig ? 'last ' + (lastSig.dir > 0 ? 'BUY' : 'SELL') + ' ' + (n - lastSig.i) + ' bars ago' : 'no signal yet'} (${sg.sigs.filter(x => x.dir > 0).length} buy / ${sg.sigs.filter(x => x.dir < 0).length} sell loaded)`, 0, false);
   const vp = computeVP(d, Math.max(0, n - 199), n, 40, 70);
   if (vp) add('Volume profile (200 bars)', `POC ${fmtP(vp.pocP)} · VAH ${fmtP(vp.vah)} · VAL ${fmtP(vp.val)} · ${price > vp.vah ? 'price above value area' : price < vp.val ? 'price below value area' : price >= vp.pocP ? 'inside, above POC' : 'inside, below POC'}`, 0, false);
   const strongOB = computeOB(d, S.mcfg, S.bcfg.pv).list.filter(o => o.strong), obAbove = strongOB.filter(o => o.lo > price).sort((a, b) => a.lo - b.lo)[0], obBelow = strongOB.filter(o => o.hi < price).sort((a, b) => b.hi - a.hi)[0];
@@ -1664,5 +1745,5 @@ if (EMBED) window.addEventListener('message', e => {
 });
 const lyEl = $('#layouts');
 if (lyEl && window.mountLayouts) window.mountLayouts(lyEl, 1, n => { location.href = n === 1 ? 'index.html' : `multi.html?n=${n}&s=${encodeURIComponent(S.symbol)}`; });
-window.__mc = { S, chart, candle, t2x, getCw: () => cw, getCh: () => ch };   // handy for debugging
+window.__mc = { S, chart, candle, t2x, fireSig, getCw: () => cw, getCh: () => ch };   // handy for debugging
 })();

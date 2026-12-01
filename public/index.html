@@ -7,7 +7,7 @@
 <meta name="description" content="Free live charts for crypto, gold, silver, forex, indices and stocks. Draw trend lines, Fibonacci and rectangles, add indicators and get an instant technical analysis summary. No sign-up.">
 <meta name="theme-color" content="#0e1117">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232962ff'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <header id="top">
@@ -49,6 +49,9 @@
       <hr>
       <label><input type="checkbox" data-ind="tl"> <i style="background:#ff9800"></i> Auto trend lines (R→R, S→S)</label>
       <hr>
+      <label><input type="checkbox" data-ind="sig"> <i style="background:linear-gradient(90deg,#00e676,#ff1744)"></i> Buy/Sell signals: Stoch 7,3,3 + Momentum 7</label>
+      <details class="sc-cfg"><summary>Signal settings (12 / 93)</summary><div id="sg-grid" class="sc-grid"></div></details>
+      <hr>
       <label><input type="checkbox" data-ind="liq"> <i style="background:#b388ff"></i> Liquidity (EQH / EQL + sweeps)</label>
       <label><input type="checkbox" data-ind="ob"> <i style="background:#26a69a"></i> Order blocks (★ strong)</label>
       <label><input type="checkbox" data-ind="weak"> <i style="background:#ff5252"></i> Weak buyer / weak seller</label>
@@ -85,6 +88,7 @@
       <div id="sc-sess" class="sc-box" hidden></div>
       <div id="err" hidden><div class="err-box"><b>Couldn’t load market data</b><p id="err-msg"></p><button id="err-retry" class="btn primary">Try again</button></div></div>
     </div>
+    <div id="sig-banner" hidden></div>
     <div id="toast" role="status"></div>
   </section>
 
@@ -112,7 +116,7 @@ window.addEventListener('error', function (e) {
 <script src="vendor/lightweight-charts.js?v=5.0.8"></script>
 <script src="layouts.js?v=9"></script>
 <script src="news.js?v=9"></script>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=15"></script>
 <noscript><p style="padding:20px">Mardychart needs JavaScript enabled.</p></noscript>
 </body>
 </html>

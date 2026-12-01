@@ -214,3 +214,12 @@ html.embed #top{min-height:42px;padding:4px 8px;gap:8px}
 
 .menu .cfg{flex-wrap:wrap}
 .menu .cfg input{width:56px}
+
+/* ---------- buy / sell signal banner ---------- */
+#sig-banner{position:absolute;left:50%;top:44px;transform:translateX(-50%);z-index:25;display:flex;gap:12px;align-items:flex-start;width:min(560px,calc(100% - 20px));border-radius:12px;padding:10px 14px;box-shadow:0 10px 30px rgba(0,0,0,.45);animation:nbin .3s}
+#sig-banner[hidden]{display:none}
+#sig-banner.buy{background:#062b18;border:2px solid #00e676;color:#b9f6ca}
+#sig-banner.sell{background:#34070d;border:2px solid #ff1744;color:#ffcdd2}
+#sig-banner div{flex:1;font-size:15px}
+#sig-banner small{display:block;font-size:12px;opacity:.85;margin-top:3px}
+#sig-banner button{background:none;border:0;color:inherit;font-size:16px;cursor:pointer}
