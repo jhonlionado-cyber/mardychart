@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mardychart – Connection test</title>
+<style>
+  body{margin:0;background:#0e1117;color:#d5dbe3;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px;max-width:760px;margin:0 auto}
+  h1{font-size:20px;margin:0 0 4px} p{color:#8693a5;margin:4px 0 16px}
+  table{width:100%;border-collapse:collapse} td,th{padding:8px 10px;border-bottom:1px solid #232c39;text-align:left;font-size:13.5px}
+  th{color:#8693a5;font-weight:600}
+  .ok{color:#26a69a;font-weight:700}.bad{color:#ef5350;font-weight:700}.wait{color:#8693a5}
+  button{background:#2962ff;border:0;color:#fff;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer;margin:10px 0}
+  a{color:#7da2ff} code{background:#1a212c;padding:1px 6px;border-radius:4px}
+  pre{background:#141922;border:1px solid #232c39;border-radius:8px;padding:10px;white-space:pre-wrap;font-size:12.5px}
+</style>
+</head>
+<body>
+<h1>Mardychart connection test</h1>
+<p>Checks which market-data sources your browser can reach. If every row fails, a firewall, ad-blocker, VPN or country-level block is stopping the data. Send a screenshot of this page if you need help.</p>
+<button id="run">Run test again</button>
+<table>
+  <thead><tr><th>Source</th><th>Result</th><th>Time</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<pre id="env"></pre>
+<p><a href="/">← Back to the charts</a></p>
+<script>
+const tests = [
+  ['Binance (direct)',        'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=2', j => Array.isArray(j) && j.length],
+  ['Binance mirror (direct)', 'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=2', j => Array.isArray(j) && j.length],
+  ['Bitget spot (direct)',    'https://api.bitget.com/api/v2/spot/market/candles?symbol=BTCUSDT&granularity=1h&limit=2', j => j.code === '00000' && j.data.length],
+  ['Bitget futures (direct)', 'https://api.bitget.com/api/v2/mix/market/candles?symbol=XAUUSDT&productType=USDT-FUTURES&granularity=1H&limit=2', j => j.code === '00000' && j.data.length],
+  ['OKX (direct)',            'https://www.okx.com/api/v5/market/candles?instId=BTC-USDT&bar=1H&limit=2', j => j.code === '0' && j.data.length],
+  ['ECB rates (direct)',      'https://api.frankfurter.dev/v1/latest?base=EUR&symbols=USD', j => j.rates && j.rates.USD],
+  ['Binance (via Mardychart)',  '/x/binance/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=2', j => Array.isArray(j) && j.length],
+  ['Bitget (via Mardychart)',   '/x/bitget/api/v2/spot/market/candles?symbol=BTCUSDT&granularity=1h&limit=2', j => j.code === '00000' && j.data.length],
+  ['OKX (via Mardychart)',      '/x/okx/api/v5/market/candles?instId=BTC-USDT&bar=1H&limit=2', j => j.code === '0' && j.data.length],
+  ['ECB (via Mardychart)',      '/x/frankfurter/v1/latest?base=EUR&symbols=USD', j => j.rates && j.rates.USD],
+];
+const rows = document.getElementById('rows');
+async function run() {
+  rows.innerHTML = tests.map((t, i) => `<tr><td>${t[0]}</td><td id="r${i}" class="wait">testing…</td><td id="t${i}"></td></tr>`).join('');
+  await Promise.all(tests.map(async ([name, url, ok], i) => {
+    const t0 = performance.now(), c = new AbortController(), to = setTimeout(() => c.abort(), 10000);
+    const set = (cls, txt) => { const r = document.getElementById('r' + i); r.className = cls; r.textContent = txt; document.getElementById('t' + i).textContent = Math.round(performance.now() - t0) + ' ms'; };
+    try {
+      const res = await fetch(url, { signal: c.signal });
+      if (!res.ok) return set('bad', 'HTTP ' + res.status + (res.status === 451 ? ' (blocked in your region)' : ''));
+      const j = await res.json();
+      ok(j) ? set('ok', 'OK') : set('bad', 'Unexpected response');
+    } catch (e) { set('bad', e.name === 'AbortError' ? 'Timed out' : 'Blocked / unreachable'); }
+    finally { clearTimeout(to); }
+  }));
+  let ws = 'n/a';
+  try { ws = await new Promise(r => { const s = new WebSocket('wss://data-stream.binance.vision/ws/btcusdt@trade'); const t = setTimeout(() => { s.close(); r('no data (blocked?)'); }, 6000); s.onmessage = () => { clearTimeout(t); s.close(); r('OK'); }; s.onerror = () => { clearTimeout(t); r('blocked'); }; }); } catch (e) { ws = 'error'; }
+  document.getElementById('env').textContent = `Live WebSocket (Binance): ${ws}\nBrowser: ${navigator.userAgent}\nScreen: ${screen.width}x${screen.height} @${devicePixelRatio}x · Time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}\nPage: ${location.href}`;
+}
+document.getElementById('run').onclick = run;
+run();
+</script>
+</body>
+</html>

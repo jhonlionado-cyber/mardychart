@@ -304,54 +304,79 @@ async function getJSON(url) {
   } finally { clearTimeout(t); }
 }
 const anyOf = ps => new Promise((res, rej) => { let n = ps.length, last; ps.forEach(p => p.then(res, e => { last = e; if (--n === 0) rej(last); })); });
-const api = path => anyOf(API.map(b => getJSON(b + path)));       // fastest Binance mirror wins
+// Run the functions in order: the next one starts after `gap` ms or as soon as the previous one fails. First success wins.
+function staggered(fns, gap = 1500) {
+  return new Promise((resolve, reject) => {
+    let started = 0, failed = 0, done = false, timer = 0, lastErr;
+    const next = () => {
+      if (done || started >= fns.length) return;
+      const i = started++; clearTimeout(timer); if (started < fns.length) timer = setTimeout(next, gap);
+      Promise.resolve().then(fns[i]).then(
+        r => { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+        e => { lastErr = e; if (done) return; if (++failed >= fns.length) { done = true; clearTimeout(timer); reject(lastErr); } else next(); });
+    };
+    next();
+  });
+}
 const parseK = a => a.map(k => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
 const bySec = (a, b) => a.time - b.time;
 const ALL_TFS = TFS.map(t => t[0]);
 const fxCache = new Map();
 
-/* Raw sources. Each returns candles ascending by time. */
+/* ---- Raw sources (each returns candles ascending). "…p" variants go through our own domain (/x/*, see render.yaml)
+        so they still work when a network blocks the exchange domains directly. ---- */
+const PX = '/x';
+const BN_BASES = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const OKX = 'https://www.okx.com';
 const OKX_B = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
 const BGS_G = { '1m': '1min', '5m': '5min', '15m': '15min', '1h': '1h', '4h': '4h', '1d': '1day', '1w': '1week' };
 const okxSpot = s => { const m = /^(.+?)(USDT|USDC|FDUSD|BTC|ETH|EUR)$/.exec(s); return m ? m[1] + '-' + m[2] : s; };
 const okxSwap = s => s.replace(/USDT$/, '') + '-USDT-SWAP';
-async function okxKlines(id, tf, end, limit) {
-  const j = await getJSON(`${OKX}/api/v5/market/${end ? 'history-candles' : 'candles'}?instId=${id}&bar=${OKX_B[tf]}&limit=${end ? 100 : Math.min(limit, 300)}${end ? `&after=${end * 1000}` : ''}`);
-  if (j.code !== '0') throw new Error(j.msg || 'bad response');
-  return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort(bySec);
-}
-async function okxTicker(id) { const t = (await getJSON(`${OKX}/api/v5/market/ticker?instId=${id}`)).data[0]; return { chg: (+t.last - +t.open24h) / +t.open24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.vol24h }; }
-async function bgKlines(kind, s, tf, end, limit) {
-  const q = kind === 'spot' ? `spot/market/candles?symbol=${s}&granularity=${BGS_G[tf]}` : `mix/market/candles?symbol=${s}&productType=USDT-FUTURES&granularity=${BG_G[tf]}`;
-  const j = await getJSON(`${BG}/api/v2/${q}&limit=${limit}${end ? `&endTime=${end * 1000 - 1}` : ''}`);
+const mkBn = bases => ({
+  klines: async (s, tf, end, limit = 1000) => parseK(await anyOf(bases.map(b => getJSON(`${b}/api/v3/klines?symbol=${s}&interval=${tf}&limit=${limit}${end ? `&endTime=${end * 1000 - 1}` : ''}`)))),
+  ticker: async s => { const t = await anyOf(bases.map(b => getJSON(`${b}/api/v3/ticker/24hr?symbol=${s}`))); return { chg: +t.priceChangePercent, hi: +t.highPrice, lo: +t.lowPrice, vol: +t.volume }; },
+});
+const mkOkx = (base, id) => ({
+  klines: async (s, tf, end, limit = 300) => {
+    const j = await getJSON(`${base}/api/v5/market/${end ? 'history-candles' : 'candles'}?instId=${id(s)}&bar=${OKX_B[tf]}&limit=${end ? 100 : Math.min(limit, 300)}${end ? `&after=${end * 1000}` : ''}`);
+    if (j.code !== '0') throw new Error(j.msg || 'bad response');
+    return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort(bySec);
+  },
+  ticker: async s => { const t = (await getJSON(`${base}/api/v5/market/ticker?instId=${id(s)}`)).data[0]; return { chg: (+t.last - +t.open24h) / +t.open24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.vol24h }; },
+});
+const bgCandles = async (base, q, end, limit) => {
+  const j = await getJSON(`${base}/api/v2/${q}&limit=${limit}${end ? `&endTime=${end * 1000 - 1}` : ''}`);
   if (j.code !== '00000') throw new Error(j.msg || 'bad response');
   return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort(bySec);
-}
-const SRC = {
-  bn:  { klines: async (s, tf, end, limit = 1000) => parseK(await api(`/api/v3/klines?symbol=${s}&interval=${tf}&limit=${limit}${end ? `&endTime=${end * 1000 - 1}` : ''}`)),
-         ticker: async s => { const t = await api(`/api/v3/ticker/24hr?symbol=${s}`); return { chg: +t.priceChangePercent, hi: +t.highPrice, lo: +t.lowPrice, vol: +t.volume }; } },
-  bgs: { klines: (s, tf, end, limit = 1000) => bgKlines('spot', s, tf, end, limit),
-         ticker: async s => { const t = (await getJSON(`${BG}/api/v2/spot/market/tickers?symbol=${s}`)).data[0]; return { chg: (+t.lastPr - +t.open) / +t.open * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; } },
-  okx: { klines: (s, tf, end, limit = 300) => okxKlines(okxSpot(s), tf, end, limit), ticker: s => okxTicker(okxSpot(s)) },
-  bgf: { klines: (s, tf, end, limit = 1000) => bgKlines('fut', s, tf, end, limit),
-         ticker: async s => { const t = (await getJSON(`${BG}/api/v2/mix/market/ticker?symbol=${s}&productType=USDT-FUTURES`)).data[0]; return { chg: +t.change24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; } },
-  okxs: { klines: (s, tf, end, limit = 300) => okxKlines(okxSwap(s), tf, end, limit), ticker: s => okxTicker(okxSwap(s)) },
 };
-let bnDownUntil = 0;
-// try the sources in order; remember which one served the data so loading older candles / live updates stay consistent
-async function multiKlines(m, order, tf, endSec, limit) {
-  if (endSec) order = [m.src || order[0]];
-  let err;
-  for (const k of order) {
-    if (k === 'bn' && !endSec && Date.now() < bnDownUntil && order.length > 1) continue;
-    try {
-      const r = await SRC[k].klines(m.s, tf, endSec, limit);
-      if (r.length || endSec) { if (!endSec) m.src = k; return r; }
-      err = new Error('no data');
-    } catch (e) { err = e; if (k === 'bn' && e.status !== 400) bnDownUntil = Date.now() + 120000; }
-  }
-  throw err;
+const mkBgs = base => ({
+  klines: (s, tf, end, limit = 1000) => bgCandles(base, `spot/market/candles?symbol=${s}&granularity=${BGS_G[tf]}`, end, limit),
+  ticker: async s => { const t = (await getJSON(`${base}/api/v2/spot/market/tickers?symbol=${s}`)).data[0]; return { chg: (+t.lastPr - +t.open) / +t.open * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; },
+});
+const mkBgf = base => ({
+  klines: (s, tf, end, limit = 1000) => bgCandles(base, `mix/market/candles?symbol=${s}&productType=USDT-FUTURES&granularity=${BG_G[tf]}`, end, limit),
+  ticker: async s => { const t = (await getJSON(`${base}/api/v2/mix/market/ticker?symbol=${s}&productType=USDT-FUTURES`)).data[0]; return { chg: +t.change24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; },
+});
+const SRC = {
+  bn: mkBn(BN_BASES), bnp: mkBn([PX + '/binance']),
+  bgs: mkBgs(BG), bgsp: mkBgs(PX + '/bitget'),
+  okx: mkOkx(OKX, okxSpot), okxp: mkOkx(PX + '/okx', okxSpot),
+  bgf: mkBgf(BG), bgfp: mkBgf(PX + '/bitget'),
+  okxs: mkOkx(OKX, okxSwap), okxsp: mkOkx(PX + '/okx', okxSwap),
+};
+const SRC_NAME = { bn: 'Binance', bnp: 'Binance (proxy)', bgs: 'Bitget', bgsp: 'Bitget (proxy)', okx: 'OKX', okxp: 'OKX (proxy)', bgf: 'Bitget', bgfp: 'Bitget (proxy)', okxs: 'OKX', okxsp: 'OKX (proxy)', fx: 'ECB rates', fxp: 'ECB rates (proxy)' };
+const lastWin = {}, srcErrs = {};
+const errText = e => e && e.name === 'AbortError' ? 'timed out' : e && /Failed to fetch|NetworkError|Load failed/i.test(e.message) ? 'blocked / unreachable' : (e && e.message) || 'error';
+
+async function multiKlines(m, pk, keys, tf, endSec, limit) {
+  if (endSec) return SRC[m.src || keys[0]].klines(m.s, tf, endSec, limit);       // older candles: stay on the source in use
+  const order = lastWin[pk] && keys.includes(lastWin[pk]) ? [lastWin[pk], ...keys.filter(k => k !== lastWin[pk])] : keys;
+  Object.keys(srcErrs).forEach(k => delete srcErrs[k]);
+  const r = await staggered(order.map(k => async () => {
+    try { const d = await SRC[k].klines(m.s, tf, 0, limit); if (!d.length) throw new Error('no data'); return { k, d }; }
+    catch (e) { srcErrs[k] = errText(e); throw e; }
+  }));
+  m.src = lastWin[pk] = r.k; return r.d;
 }
 function pollLive(m, tf, cb, ms = 3500, until = () => false) {
   let dead = false, timer = 0;
@@ -363,7 +388,7 @@ function pollLive(m, tf, cb, ms = 3500, until = () => false) {
 const PROV = {
   bn: {
     tfs: ALL_TFS,
-    klines: (m, tf, endSec, limit = 1000) => multiKlines(m, ['bn', 'bgs', 'okx'], tf, endSec, limit),
+    klines: (m, tf, endSec, limit = 1000) => multiKlines(m, 'bn', ['bn', 'bnp', 'bgs', 'okx', 'bgsp', 'okxp'], tf, endSec, limit),
     live(m, tf, cb) {
       if (m.src !== 'bn') return pollLive(m, tf, cb);
       let ws, dead = false, retry = 0, timer = 0, got = false, stopPoll = null;
@@ -383,7 +408,7 @@ const PROV = {
   },
   bg: {
     tfs: ALL_TFS,
-    klines: (m, tf, endSec, limit = 1000) => multiKlines(m, ['bgf', 'okxs'], tf, endSec, limit),
+    klines: (m, tf, endSec, limit = 1000) => multiKlines(m, 'bg', ['bgf', 'bgfp', 'okxs', 'okxsp'], tf, endSec, limit),
     live: (m, tf, cb) => pollLive(m, tf, cb),
     ticker: m => SRC[m.src || 'bgf'].ticker(m.s),
   },
@@ -394,7 +419,8 @@ const PROV = {
       const b = m.s.slice(0, 3), q = m.s.slice(3);
       let days = fxCache.get(m.s);
       if (!days) {
-        const j = await getJSON(`https://api.frankfurter.dev/v1/1999-01-04..?base=${b}&symbols=${q}`);
+        const path = `/v1/1999-01-04..?base=${b}&symbols=${q}`;
+        const j = await staggered([() => getJSON('https://api.frankfurter.dev' + path), () => getJSON(PX + '/frankfurter' + path)], 2500);
         days = Object.keys(j.rates).sort().map(d => [Date.parse(d + 'T00:00:00Z') / 1000, j.rates[d][q]]).filter(x => x[1] > 0);
         fxCache.set(m.s, days);
       }
@@ -454,7 +480,9 @@ function showErr(kind) {
   const el = $('#err'); if (!el) return;
   if (!kind) { el.hidden = true; return; }
   const who = kind === 'bn' ? 'Binance, Bitget and OKX' : kind === 'fx' ? 'The ECB rates service (Frankfurter)' : 'Bitget and OKX';
-  $('#err-msg').textContent = `${who} did not respond. Your network, firewall, ad-blocker or region may be blocking the data source. Try again, switch network / turn VPN on or off, or pick another market.`;
+  const det = Object.entries(srcErrs).map(([k, v]) => `${SRC_NAME[k] || k}: ${v}`).join(' · ');
+  $('#err-msg').innerHTML = `${who} did not respond. Your network, firewall, ad-blocker or region may be blocking the data source. Try again, switch network / turn VPN on or off, or pick another market.` +
+    (det ? `<br><small>${det.replace(/[<>&]/g, '')}</small>` : '') + `<br><small><a href="diag.html" target="_blank" rel="noopener">Run connection test</a></small>`;
   el.hidden = false;
 }
 function showLoading(on) { chartEl.style.opacity = on ? .55 : 1; }
