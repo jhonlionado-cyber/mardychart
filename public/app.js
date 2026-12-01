@@ -68,8 +68,8 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false }, store.get('ind', {})),
-  cfg: Object.assign({ slo: 2, shi: 98, zz: 0 }, store.get('cfg', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false }, store.get('ind', {})),
+  cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
   scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
   tool: 'cursor',
@@ -139,7 +139,7 @@ class StarPrimitive {
     });
   }
 }
-const GSTAR = '#00e676', RSTAR = '#ff1744';
+const GSTAR = '#00e676', RSTAR = '#ff1744', GREEN_ZZ = '#00c853', RED_ZZ = '#ff1744';
 const starsMain = new StarPrimitive(); candle.attachPrimitive(starsMain);
 
 function tickFmt(t, type) {
@@ -185,32 +185,88 @@ function stoch(d, n = 14, ks = 3, ds = 3) {
   });
   const k = smaN(raw, ks); return { k, d: smaN(k, ds) };
 }
-// ZigZag: connect swing highs/lows that reverse by at least `dev` percent
-function zigzag(d, dev) {
-  const n = d.length, piv = []; if (n < 3) return piv;
-  let dir = 0, ext = null, hi = { i: 0, p: d[0].high }, lo = { i: 0, p: d[0].low };
-  for (let i = 1; i < n; i++) {
-    const h = d[i].high, l = d[i].low;
-    if (dir === 0) {
-      if (h > hi.p) hi = { i, p: h }; if (l < lo.p) lo = { i, p: l };
-      if ((hi.p - lo.p) / lo.p * 100 >= dev) {
-        if (hi.i > lo.i) { piv.push(lo); dir = 1; ext = hi; } else { piv.push(hi); dir = -1; ext = lo; }
+// ZigZag (classic Depth / Deviation / Backstep algorithm). Deviation is in price points (smallest price step), like the standard ZigZag.
+function zigzag(d, depth, dev, back, point) {
+  const n = d.length, hi = Array(n).fill(0), lo = Array(n).fill(0), out = Array(n).fill(0);
+  if (n < depth + 2) return [];
+  let lastLow = 0, lastHigh = 0;
+  for (let i = depth - 1; i < n; i++) {
+    let v = Infinity; for (let j = i - depth + 1; j <= i; j++) if (d[j].low < v) v = d[j].low;
+    if (v === lastLow) v = 0;
+    else {
+      lastLow = v;
+      if (d[i].low - v > dev * point) v = 0;
+      else for (let k = 1; k <= back; k++) { const q = i - k; if (q >= 0 && lo[q] !== 0 && lo[q] > v) lo[q] = 0; }
+    }
+    lo[i] = d[i].low === v ? v : 0;
+    v = -Infinity; for (let j = i - depth + 1; j <= i; j++) if (d[j].high > v) v = d[j].high;
+    if (v === lastHigh) v = 0;
+    else {
+      lastHigh = v;
+      if (v - d[i].high > dev * point) v = 0;
+      else for (let k = 1; k <= back; k++) { const q = i - k; if (q >= 0 && hi[q] !== 0 && hi[q] < v) hi[q] = 0; }
+    }
+    hi[i] = d[i].high === v ? v : 0;
+  }
+  let what = 0, lH = -1, lL = -1, lHp = -1, lLp = -1;
+  for (let i = depth - 1; i < n; i++) {
+    if (what === 0) {
+      if (lL === -1 && lH === -1) {
+        if (hi[i] !== 0) { lH = d[i].high; lHp = i; what = -1; out[i] = lH; }
+        if (lo[i] !== 0) { lL = d[i].low; lLp = i; what = 1; out[i] = lL; }
       }
-    } else if (dir === 1) {
-      if (h > ext.p) ext = { i, p: h };
-      else if ((ext.p - l) / ext.p * 100 >= dev) { piv.push(ext); dir = -1; ext = { i, p: l }; }
-    } else {
-      if (l < ext.p) ext = { i, p: l };
-      else if ((h - ext.p) / ext.p * 100 >= dev) { piv.push(ext); dir = 1; ext = { i, p: h }; }
+    } else if (what === 1) {                                   // looking for the next peak
+      if (lo[i] !== 0 && lo[i] < lL && hi[i] === 0) { out[lLp] = 0; lLp = i; lL = lo[i]; out[i] = lL; }
+      if (hi[i] !== 0 && lo[i] === 0) { lH = hi[i]; lHp = i; out[i] = lH; what = -1; }
+    } else {                                                   // looking for the next trough
+      if (hi[i] !== 0 && hi[i] > lH && lo[i] === 0) { out[lHp] = 0; lHp = i; lH = hi[i]; out[i] = lH; }
+      if (lo[i] !== 0 && hi[i] === 0) { lL = lo[i]; lLp = i; out[i] = lL; what = 1; }
     }
   }
-  if (ext) piv.push(ext);
+  const piv = []; for (let i = 0; i < n; i++) if (out[i] !== 0) piv.push({ i, p: out[i] });
   return piv;
 }
-function zzDev() {
-  if (S.cfg.zz > 0) return S.cfg.zz;
-  const d = S.data, a = atr(d)[d.length - 1]; if (a == null) return 2;
-  return Math.min(12, Math.max(0.15, a / d[d.length - 1].close * 100 * 3.5));
+// Automatic trend lines: resistance -> resistance (through two swing highs) and support -> support (two swing lows),
+// extended to the current price. A candle CLOSING through a line is a breakout (up = green, down = red).
+function computeTrend(d, pv) {
+  const n = d.length, end = S.m.p === 'fx' ? n : n - 1, cl = d.map(b => b.close);
+  const H = [], Lw = [], all = [], marks = [];
+  let curH = null, curL = null;
+  const valAt = (ln, j) => ln.p1 + (ln.p2 - ln.p1) / (ln.i2 - ln.i1) * (j - ln.i1);
+  const valid = (kind, a, b2, now) => {
+    const ln = { p1: a.p, p2: b2.p, i1: a.i, i2: b2.i };
+    for (let j = a.i; j <= now; j++) { const v = valAt(ln, j); if (kind === 'res' ? cl[j] > v : cl[j] < v) return null; }
+    return ln;
+  };
+  for (let i = 1; i < end; i++) {
+    const p = i - pv;
+    if (p >= pv) {
+      let isH = true, isL = true;
+      for (let j = 1; j <= pv; j++) {
+        if (d[p].high <= d[p - j].high || d[p].high < d[p + j].high) isH = false;
+        if (d[p].low >= d[p - j].low || d[p].low > d[p + j].low) isL = false;
+      }
+      for (const [is, arr, kind, price] of [[isH, H, 'res', d[p].high], [isL, Lw, 'sup', d[p].low]]) {
+        if (!is) continue;
+        const np = { i: p, p: price }; let line = null;
+        for (let m = arr.length - 1; m >= Math.max(0, arr.length - 3) && !line; m--) {   // nearest earlier swing that gives a clean line
+          const ok = valid(kind, arr[m], np, i);
+          if (ok) line = { kind, i1: ok.i1, p1: ok.p1, i2: ok.i2, p2: ok.p2, start: i, endI: null, dir: 0 };
+        }
+        arr.push(np);
+        if (line) { const prev = kind === 'res' ? curH : curL; if (prev && prev.endI == null) prev.endI = -1; all.push(line); if (kind === 'res') curH = line; else curL = line; }
+      }
+    }
+    for (const ln of [curH, curL]) {
+      if (!ln || ln.endI != null) continue;
+      const v = valAt(ln, i);
+      if (ln.kind === 'res' && cl[i] > v) { ln.endI = i; ln.dir = 1; marks.push({ i, dir: 1, kind: 'res' }); }
+      else if (ln.kind === 'sup' && cl[i] < v) { ln.endI = i; ln.dir = -1; marks.push({ i, dir: -1, kind: 'sup' }); }
+    }
+  }
+  const lines = [curH, curL].filter(l => l && l.endI == null).concat(all.filter(l => l.dir !== 0).slice(-4));
+  const markers = marks.slice(-10).map(m => ({ time: d[m.i].time, position: m.dir > 0 ? 'belowBar' : 'aboveBar', color: m.dir > 0 ? UP : DOWN, shape: m.dir > 0 ? 'arrowUp' : 'arrowDown', text: 'TL' }));
+  return { lines, markers, last: marks[marks.length - 1] || null, end };
 }
 function rma(v, n) {
   const o = Array(v.length).fill(null), f = v.findIndex(x => x != null);
@@ -411,7 +467,12 @@ function fillIndicators() {
   if (IS.bb) { const b = bbands(c); IS.bb[0].setData(pts(b.up)); IS.bb[1].setData(pts(b.mid)); IS.bb[2].setData(pts(b.lo)); }
   if (IS.vol) IS.vol.setData(d[d.length - 1].volume > 0 || d[0].volume > 0 ? d.map(volPoint) : []);
   if (IS.rsi) IS.rsi.setData(pts(rsi(c)));
-  if (IS.zz) { const dev = zzDev(); IS.zz.applyOptions({ title: `ZigZag ${dev.toFixed(dev < 1 ? 2 : 1)}%` }); IS.zz.setData(zigzag(d, dev).map(q => ({ time: d[q.i].time, value: q.p }))); }
+  if (IS.zz) {
+    const c = S.cfg, point = Math.pow(10, -decimals(d[d.length - 1].close)), piv = zigzag(d, c.zzd, c.zzv, c.zzb, point);
+    IS.zz.applyOptions({ title: `ZigZag ${c.zzd}/${c.zzv}/${c.zzb}` });
+    // a segment takes the colour of the point it STARTS at: up leg green, down leg red
+    IS.zz.setData(piv.map((q, k) => { const nx = piv[k + 1] || q, pv2 = piv[k - 1]; const up = piv[k + 1] ? nx.p >= q.p : (pv2 ? q.p >= pv2.p : true); return { time: d[q.i].time, value: q.p, color: up ? GREEN_ZZ : RED_ZZ }; }));
+  }
   if (IS.stoch) { const st = stoch(d); IS.stoch[0].setData(pts(st.k)); IS.stoch[1].setData(pts(st.d)); }
   // stochastic stars: green when %K reaches the low level (default 2), red when it reaches the high level (default 98)
   const mk = [];
@@ -431,6 +492,7 @@ function fillIndicators() {
     mk.push(...sc.markers); renderScalpUI(sc); notifyScalp(sc);
   } else { S.sc = null; hideScalpUI(); }
   if (S.ind.brk) { const br = S.brk = computeBreakouts(d, S.bcfg); mk.push(...br.markers); notifyBrk(br); dirty = true; } else S.brk = null;
+  if (S.ind.tl) { const tl = S.tl = computeTrend(d, S.bcfg.pv); mk.push(...tl.markers); notifyTl(tl); dirty = true; } else S.tl = null;
   mk.sort((a, b) => a.time - b.time);
   markers.setMarkers(mk); dirty = true;
   if (IS.macd) {
@@ -609,7 +671,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    S.scSeen = undefined; S.brkSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
+    S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker();
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -805,7 +867,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawNewsLines(); drawBrkLines(); drawScalpLines();
+  drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1154,6 +1216,27 @@ function drawBrkLines() {
   }
   ctx.restore();
 }
+function drawTrendLines() {
+  const T = S.tl; if (!T || !S.ind.tl) return; const d = S.data;
+  ctx.save(); ctx.lineCap = 'round';
+  for (const ln of T.lines) {
+    if (!d[ln.i1] || !d[ln.i2]) continue;
+    const x1 = t2x(d[ln.i1].time), y1 = p2y(ln.p1), x2 = t2x(d[ln.i2].time), y2 = p2y(ln.p2); if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+    let ex, ey;
+    if (ln.endI == null) { const e = extendRay({ x: x1, y: y1 }, { x: x2, y: y2 }); ex = e.x; ey = e.y; }        // active line: extend to the current price and beyond
+    else { ex = t2x(d[ln.endI].time); ey = p2y(ln.p1 + (ln.p2 - ln.p1) / (ln.i2 - ln.i1) * (ln.endI - ln.i1)); if (ex == null || ey == null) continue; }
+    ctx.strokeStyle = ln.endI == null ? (ln.kind === 'res' ? '#ff9800' : '#42a5f5') : (ln.dir > 0 ? UP : DOWN);
+    ctx.lineWidth = ln.endI == null ? 1.8 : 2.4; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.fillStyle = ctx.strokeStyle; for (const [x, y] of [[x1, y1], [x2, y2]]) { ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 6.283); ctx.fill(); }
+  }
+  ctx.restore();
+}
+function notifyTl(tl) {
+  const m = tl.last, key = m && m.i === tl.end - 1 ? S.symbol + S.tf + S.data[m.i].time : null;
+  if (S.tlSeen === undefined) { S.tlSeen = key; return; }
+  if (key && key !== S.tlSeen) { S.tlSeen = key; toast(`Trend line ${m.dir > 0 ? 'breakout UP (green)' : 'breakdown (red)'} ${S.symbol} ${S.tf}`); }
+}
 function notifyBrk(br) {                         // toast when a breakout prints on the newest closed candle
   const m = br.last, key = m && m.i === br.end - 1 ? S.symbol + S.tf + S.data[m.i].time : null;
   if (S.brkSeen === undefined) { S.brkSeen = key; return; }
@@ -1188,12 +1271,10 @@ function buildHeader() {
     const t = e.target, k = t.dataset.ind;
     if (k) { S.ind[k] = t.checked; store.set('ind', S.ind); syncIndicators(); return; }
     if (t.dataset.cfg) {
-      let v = parseFloat(t.value);
-      if (t.dataset.cfg === 'zz') v = isNaN(v) || v <= 0 ? 0 : Math.min(50, v);
-      else if (t.dataset.cfg === 'slo') v = isNaN(v) ? 2 : Math.max(0, Math.min(49, v));
-      else v = isNaN(v) ? 98 : Math.max(51, Math.min(100, v));
-      S.cfg[t.dataset.cfg] = v; t.value = v || ''; store.set('cfg', S.cfg);
-      if (t.dataset.cfg !== 'zz' && IS.stoch) { dropInd('stoch'); }
+      const R = { slo: [0, 49, 2, 0], shi: [51, 100, 98, 0], zzd: [2, 200, 10, 1], zzv: [0, 100000, 5, 0], zzb: [0, 50, 3, 1] }[t.dataset.cfg];
+      let v = parseFloat(t.value); if (isNaN(v)) v = R[2]; v = Math.max(R[0], Math.min(R[1], v)); if (R[3]) v = Math.round(v);
+      S.cfg[t.dataset.cfg] = v; t.value = v; store.set('cfg', S.cfg);
+      if ((t.dataset.cfg === 'slo' || t.dataset.cfg === 'shi') && IS.stoch) dropInd('stoch');
       syncIndicators();
     }
   });
@@ -1213,7 +1294,7 @@ function buildHeader() {
     else { const f = BK_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (f[3] === 1) v = Math.round(v); S.bcfg[k] = v; t.value = v; }
     store.set('bcfg', S.bcfg); fillIndicators();
   });
-  menu.querySelectorAll('input[data-cfg]').forEach(i => { const v = S.cfg[i.dataset.cfg]; i.value = v || ''; });
+  menu.querySelectorAll('input[data-cfg]').forEach(i => { const v = S.cfg[i.dataset.cfg]; i.value = v == null ? '' : v; });
   $('#err-retry').addEventListener('click', () => load(true));
   document.addEventListener('click', () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); });
 

@@ -211,3 +211,6 @@ html.embed #top{min-height:42px;padding:4px 8px;gap:8px}
 
 .nb-list{flex:1;display:flex;flex-direction:column;gap:8px}
 .nb-list .nb-main+.nb-main{border-top:1px solid rgba(255,152,0,.35);padding-top:8px}
+
+.menu .cfg{flex-wrap:wrap}
+.menu .cfg input{width:56px}
