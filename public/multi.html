@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mardychart – Multi-screen charts</title>
+<meta name="description" content="Watch 2, 4 or 6 live charts at once. Each screen has its own timeframe, drawing tools, indicators and analysis.">
+<meta name="theme-color" content="#0e1117">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232962ff'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=7">
+</head>
+<body class="multi">
+<header id="top">
+  <a class="brand" href="index.html" title="Back to single chart"><span class="logo">M</span><span class="brand-name">Mardychart</span></a>
+  <div id="layouts" class="seg layouts" role="group" aria-label="Screen layout"></div>
+  <label class="sync" title="Changing the symbol on one screen changes all screens"><input type="checkbox" id="sync" checked> Same symbol on all screens</label>
+  <div class="spacer"></div>
+  <span class="hint">Each screen has its own timeframe, tools and indicators</span>
+  <button id="btn-fs" class="btn icon" title="Full screen" aria-label="Full screen">
+    <svg viewBox="0 0 24 24" class="ic"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+  </button>
+  <button id="btn-theme" class="btn icon" title="Light / dark" aria-label="Toggle theme">
+    <svg viewBox="0 0 24 24" class="ic"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+  </button>
+</header>
+<main id="grid"></main>
+<script src="layouts.js?v=7"></script>
+<script src="multi.js?v=7"></script>
+</body>
+</html>

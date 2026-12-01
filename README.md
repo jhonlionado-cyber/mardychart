@@ -7,6 +7,7 @@ Pure static site (HTML/CSS/JS), so it hosts for free on Render.
 - **Drawing tools:** trend line, ray, horizontal/vertical line, rectangle, Fibonacci retracement, brush, text, measure. Magnet snap, undo, move/resize, color/width. Drawings are saved per symbol in the browser.
 - **Indicators:** SMA, EMA 50/200, Bollinger Bands, Volume, RSI, MACD, Stochastic (14,3,3) with adjustable swing-low/high levels (default 2 / 98) and arrow signals, ZigZag (auto or fixed deviation %), and **Gold 5m Scalp Signals** (EMA-pullback BUY/SELL entries with ATR take-profit / stop-loss lines, WIN/LOSS labels, running win-rate / expectancy / profit-factor and per-session stats; every input adjustable).
 - **Analyze:** trend / momentum / volatility signals, support and resistance levels, one-click auto levels and auto Fibonacci.
+- **Screen layouts:** 1 (normal), 2, 4 or 6 live charts at once (`multi.html`). Every screen has its own timeframe, symbol, drawing tools, indicators and Analyze panel; the symbol can follow across screens, and drawings on the same symbol show on all its screens.
 - Dark/light theme, mobile friendly, save chart as PNG.
 
 **Reliability:** crypto candles try Binance first, then Bitget spot, then OKX (some regions/ISPs block Binance); live updates fall back from WebSocket to polling; a clear error + retry is shown if every source is blocked.

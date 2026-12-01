@@ -52,9 +52,15 @@ const THEMES = {
   dark:  { bg: '#0e1117', text: '#aab4c3', grid: '#18202b', border: '#2a3442', cross: '#6b7789', label: '#d5dbe3' },
   light: { bg: '#ffffff', text: '#4b5a6d', grid: '#eef1f5', border: '#d5dce5', cross: '#8a97a8', label: '#1d2733' },
 };
+// Multi-screen mode: this page is loaded inside an <iframe> of multi.html (?embed=1&n=<layout>&pane=<i>)
+const QS = new URLSearchParams(location.search);
+const EMBED = QS.get('embed') === '1' && window.parent !== window;
+const NS = EMBED ? `L${QS.get('n')}p${QS.get('pane')}.` : '';
+const PANE_KEYS = new Set(['symbol', 'tf', 'ind', 'log']);      // settings kept separately for every screen
+if (EMBED) document.documentElement.classList.add('embed');
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('mc.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('mc.' + k, JSON.stringify(v)); } catch {} },
+  get(k, d) { try { const v = localStorage.getItem('mc.' + (PANE_KEYS.has(k) ? NS : '') + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('mc.' + (PANE_KEYS.has(k) ? NS : '') + k, JSON.stringify(v)); } catch {} },
 };
 
 const S = {
@@ -77,11 +83,11 @@ const S = {
 
 // URL hash: #SYMBOL/tf
 (function readHash() {
-  const m = location.hash.slice(1).split('/');
+  const m = EMBED ? [QS.get('s') || '', ''] : location.hash.slice(1).split('/');
   if (m[0] && /^[A-Za-z0-9]{3,15}$/.test(m[0])) S.symbol = m[0].toUpperCase();
   if (m[1] && TF_SEC[m[1]]) S.tf = m[1];
-  else S.tf = store.get('tf', S.tf);
-  if (!location.hash) S.symbol = store.get('symbol', S.symbol);
+  else S.tf = store.get('tf', EMBED && TF_SEC[QS.get('tf')] ? QS.get('tf') : S.tf);
+  if (!m[0]) S.symbol = store.get('symbol', S.symbol);
   S.m = resolve(S.symbol) || resolve('BTCUSDT'); S.symbol = S.m.id;
   if (S.m.p === 'fx' && S.tf !== '1w') S.tf = '1d';
 })();
@@ -523,7 +529,7 @@ async function load(first = false) {
     if (!data.length) throw new Error('empty');
     S.data = data;
     store.set('symbol', S.symbol); store.set('tf', S.tf);
-    history.replaceState(null, '', `#${S.symbol}/${S.tf}`);
+    if (!EMBED) history.replaceState(null, '', `#${S.symbol}/${S.tf}`);
     document.title = `${S.symbol} ${S.tf} – Mardychart`;
     const last = S.data[S.data.length - 1].close, dp = decimals(last);
     candle.applyOptions({ priceFormat: { type: 'price', precision: dp, minMove: Math.pow(10, -dp) } });
@@ -1104,6 +1110,14 @@ function buildHeader() {
 }
 
 /* --- symbol picker --- */
+function setSymbol(id, notify) {
+  const m = resolve(id);
+  if (!m || m.id === S.symbol) return;
+  S.prevM = S.m; S.m = m; S.symbol = m.id; $('#symbol').value = m.id;
+  if (!PROV[m.p].tfs.includes(S.tf)) S.tf = '1d';
+  load();
+  if (notify && EMBED) parent.postMessage({ type: 'symbol', id: m.id }, location.origin);   // multi.html keeps the other screens in sync
+}
 function buildPicker() {
   const symEl = $('#symbol'), pk = $('#picker'); let cat = 'All', q = '';
   const clean = v => v.toUpperCase().replace(/[^A-Z0-9 ]/g, '');
@@ -1119,13 +1133,7 @@ function buildPicker() {
   };
   const open = () => { const r = symEl.getBoundingClientRect(); pk.style.left = Math.max(8, Math.min(r.left, innerWidth - 368)) + 'px'; pk.style.top = r.bottom + 6 + 'px'; pk.hidden = false; render(); };
   const close = () => { pk.hidden = true; q = ''; symEl.value = S.symbol; };
-  const choose = id => {
-    const m = resolve(id); pk.hidden = true; q = ''; symEl.blur();
-    if (!m || m.id === S.symbol) { symEl.value = S.symbol; return; }
-    S.prevM = S.m; S.m = m; S.symbol = m.id; symEl.value = m.id;
-    if (!PROV[m.p].tfs.includes(S.tf)) S.tf = '1d';
-    load();
-  };
+  const choose = id => { pk.hidden = true; q = ''; symEl.blur(); symEl.value = S.symbol; setSymbol(id, true); };
   symEl.addEventListener('focus', () => { symEl.select(); q = ''; open(); });
   symEl.addEventListener('click', () => { if (pk.hidden) open(); });
   symEl.addEventListener('input', () => { q = symEl.value; if (pk.hidden) open(); else render(); });
@@ -1261,9 +1269,20 @@ function togglePanel(force) {
    Boot
    ====================================================================== */
 buildHeader(); buildTools(); applyTheme(); applyLog(); syncIndicators();
-$('#wrap').insertAdjacentHTML('afterend', '<footer class="credit">Data: Binance, Bitget &amp; ECB public APIs · Charts: <a href="https://github.com/tradingview/lightweight-charts" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> · Not financial advice</footer>');
+if (!EMBED) $('#wrap').insertAdjacentHTML('afterend', '<footer class="credit">Data: Binance, Bitget &amp; ECB public APIs · Charts: <a href="https://github.com/tradingview/lightweight-charts" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> · Not financial advice</footer>');
 new ResizeObserver(() => sizeCheck(true)).observe(wrap);
 load(true).then(() => { if (!store.get('seen', false)) { store.set('seen', true); setTimeout(() => toast('Pick a tool on the left and click on the chart to draw'), 800); } });
 requestAnimationFrame(frame);
+// drawings stay in sync between screens (and tabs) that show the same symbol
+window.addEventListener('storage', e => {
+  if (e.key === 'mc.' + dkey() && e.newValue != null) { try { S.drawings = JSON.parse(e.newValue); S.selected = null; dirty = true; } catch {} }
+});
+if (EMBED) window.addEventListener('message', e => {
+  if (e.origin !== location.origin || !e.data) return;
+  if (e.data.type === 'theme' && THEMES[e.data.theme]) { S.theme = e.data.theme; applyTheme(); }
+  else if (e.data.type === 'setSymbol') setSymbol(String(e.data.id), false);
+});
+const lyEl = $('#layouts');
+if (lyEl && window.mountLayouts) window.mountLayouts(lyEl, 1, n => { location.href = n === 1 ? 'index.html' : `multi.html?n=${n}&s=${encodeURIComponent(S.symbol)}`; });
 window.__mc = { S, chart, candle };   // handy for debugging
 })();
