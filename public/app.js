@@ -68,8 +68,9 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false }, store.get('ind', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
+  mcfg: Object.assign({ obk: 1.5, strongK: 2.5, tol: 0.25, bins: 40, onlyStrong: false }, store.get('mcfg', {})),   // smart money: OB impulse (x ATR), strong OB (x ATR), equal-level tolerance (x ATR), profile rows, only strong OBs
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
   scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
   tool: 'cursor',
@@ -371,6 +372,168 @@ function computeBreakouts(d, c) {
   }));
   return { lines, markers: mk, marks, last: marks[marks.length - 1] || null, end };
 }
+/* ======================================================================
+   Smart-money tools: liquidity, order blocks, weak buyer / seller, volume profile
+   ====================================================================== */
+function swingAt(d, p, pv) {                          // confirmed swing high / low at bar p (needs pv bars on each side)
+  if (p < pv || p + pv >= d.length) return { H: false, L: false };
+  let H = true, L = true;
+  for (let j = 1; j <= pv; j++) {
+    if (d[p].high <= d[p - j].high || d[p].high < d[p + j].high) H = false;
+    if (d[p].low >= d[p - j].low || d[p].low > d[p + j].low) L = false;
+  }
+  return { H, L };
+}
+// Liquidity: equal highs / equal lows (two or more swings at nearly the same price = resting stop orders).
+// A wick through the pool that closes back inside is a liquidity sweep (stop hunt).
+function computeLiquidity(d, pv, tolK) {
+  const n = d.length, end = S.m.p === 'fx' ? n : n - 1, A = atr(d, 14), alive = [], marks = [];
+  for (let i = 1; i < end; i++) {
+    const p = i - pv, sw = swingAt(d, p, pv);
+    if (A[i] != null) for (const t of ['H', 'L']) {
+      if (!sw[t]) continue;
+      const price = t === 'H' ? d[p].high : d[p].low, tol = tolK * A[i];
+      const hit = alive.find(c => c.t === t && Math.abs(c.p - price) <= tol);
+      if (hit) { hit.n++; hit.p = t === 'H' ? Math.max(hit.p, price) : Math.min(hit.p, price); }
+      else alive.push({ t, p: price, i1: p, n: 1 });
+    }
+    for (let k = alive.length - 1; k >= 0; k--) {
+      const c = alive[k], over = c.t === 'H' ? d[i].high > c.p : d[i].low < c.p;
+      if (!over) continue;
+      const back = c.t === 'H' ? d[i].close < c.p : d[i].close > c.p;
+      if (c.n >= 2 && back) marks.push({ i, t: c.t, p: c.p });
+      alive.splice(k, 1);
+    }
+  }
+  const pools = alive.filter(c => c.n >= 2), hi = pools.filter(c => c.t === 'H').slice(-4), lo = pools.filter(c => c.t === 'L').slice(-4);
+  const markers = marks.slice(-8).map(m => ({ time: d[m.i].time, position: m.t === 'H' ? 'aboveBar' : 'belowBar', color: m.t === 'H' ? DOWN : UP, shape: m.t === 'H' ? 'arrowDown' : 'arrowUp', text: m.t === 'H' ? 'Sweep ↑' : 'Sweep ↓' }));
+  return { pools: hi.concat(lo), markers, sweeps: marks };
+}
+// Order blocks: the last opposite candle before an impulsive move that breaks the latest swing high / low.
+// "Strong" = big displacement (>= strongK x ATR) or heavy volume. Stays on the chart until price closes through it.
+function computeOB(d, c, pv) {
+  const n = d.length, end = S.m.p === 'fx' ? n : n - 1, A = atr(d, 14), V = sma(d.map(b => b.volume), 20), obs = [], used = new Set();
+  let lastSH = null, lastSL = null;
+  for (let m = 1; m < end; m++) {
+    const sw = swingAt(d, m - pv, pv); if (sw.H) lastSH = d[m - pv].high; if (sw.L) lastSL = d[m - pv].low;
+    if (A[m] == null) continue;
+    const b = d[m], body = Math.abs(b.close - b.open); if (body < c.obk * A[m]) continue;
+    const strong = body >= c.strongK * A[m] || (V[m] > 0 && b.volume >= 1.5 * V[m]);
+    const bull = b.close > b.open && lastSH != null && b.close > lastSH, bear = b.close < b.open && lastSL != null && b.close < lastSL;
+    if (!bull && !bear) continue;
+    for (let j = m - 1; j >= Math.max(0, m - 6); j--) {
+      if (bull ? d[j].close < d[j].open : d[j].close > d[j].open) {
+        if (!used.has(j)) { used.add(j); obs.push({ type: bull ? 'bull' : 'bear', j, m, lo: d[j].low, hi: d[j].high, strong, mit: null }); }
+        break;
+      }
+    }
+  }
+  for (const o of obs) for (let k = o.m + 1; k < end; k++) if (o.type === 'bull' ? d[k].close < o.lo : d[k].close > o.hi) { o.mit = k; break; }
+  let list = obs.filter(o => o.mit == null); if (c.onlyStrong) list = list.filter(o => o.strong);
+  const pick = t => list.filter(o => o.type === t).slice(-3);
+  return { list: pick('bull').concat(pick('bear')), all: obs };
+}
+// Weak buyer / weak seller at swing points: rejection wick (>= 55% of the candle) or a new extreme on low volume (< 0.8 x average).
+// Tagged "@line" when it happens on an automatic trend line.
+function computeWeak(d, pv) {
+  const n = d.length, end = S.m.p === 'fx' ? n : n - 1, A = atr(d, 14), V = sma(d.map(b => b.volume), 20), out = [];
+  const tl = computeTrend(d, pv), onLine = (p, price) => {
+    for (const ln of tl.lines) {
+      const last = ln.endI == null ? n + 50 : ln.endI; if (p < ln.i1 || p > last) continue;
+      const v = ln.p1 + (ln.p2 - ln.p1) / (ln.i2 - ln.i1) * (p - ln.i1); if (A[p] != null && Math.abs(v - price) <= 0.6 * A[p]) return true;
+    }
+    return false;
+  };
+  let prevH = null, prevL = null;
+  for (let i = 1; i < end; i++) {
+    const p = i - pv, sw = swingAt(d, p, pv); if (!sw.H && !sw.L) continue;
+    const b = d[p], rng = b.high - b.low || 1e-9, lowVol = V[p] > 0 && b.volume < 0.8 * V[p];
+    if (sw.H) {
+      const wick = (b.high - Math.max(b.open, b.close)) / rng >= 0.55, hh = prevH != null && b.high > prevH;
+      if (wick || (hh && lowVol)) out.push({ i: p, kind: 'buyer', line: onLine(p, b.high) });
+      prevH = b.high;
+    }
+    if (sw.L) {
+      const wick = (Math.min(b.open, b.close) - b.low) / rng >= 0.55, ll = prevL != null && b.low < prevL;
+      if (wick || (ll && lowVol)) out.push({ i: p, kind: 'seller', line: onLine(p, b.low) });
+      prevL = b.low;
+    }
+  }
+  const markers = out.slice(-12).map(w => w.kind === 'buyer'
+    ? { time: d[w.i].time, position: 'aboveBar', color: '#ff5252', shape: 'circle', text: 'Weak buyer' + (w.line ? ' @line' : '') }
+    : { time: d[w.i].time, position: 'belowBar', color: '#69f0ae', shape: 'circle', text: 'Weak seller' + (w.line ? ' @line' : '') });
+  return { markers, list: out };
+}
+// Volume profile over bars [from..to]: volume spread across the price levels each candle covers. POC = busiest price,
+// value area = the levels holding `va`% of the volume. With no volume data (forex) it counts time at price instead.
+function computeVP(d, from, to, bins, va) {
+  let lo = Infinity, hi = -Infinity, haveVol = false;
+  for (let i = from; i <= to; i++) { if (d[i].low < lo) lo = d[i].low; if (d[i].high > hi) hi = d[i].high; if (d[i].volume > 0) haveVol = true; }
+  if (!(hi > lo)) return null;
+  const step = (hi - lo) / bins, v = Array(bins).fill(0);
+  for (let i = from; i <= to; i++) {
+    const b = d[i], w = haveVol ? b.volume : 1, a = Math.max(0, Math.floor((b.low - lo) / step)), z = Math.min(bins - 1, Math.floor((b.high - lo) / step));
+    for (let k = a; k <= z; k++) v[k] += w / (z - a + 1);
+  }
+  let poc = 0, total = 0; v.forEach((x, k) => { total += x; if (x > v[poc]) poc = k; });
+  let a = poc, z = poc, acc = v[poc];
+  while (acc < total * va / 100 && (a > 0 || z < bins - 1)) {
+    const up = z < bins - 1 ? v[z + 1] : -1, dn = a > 0 ? v[a - 1] : -1;
+    if (up >= dn) { z++; acc += v[z]; } else { a--; acc += v[a]; }
+  }
+  return { lo, hi, step, v, poc, vah: lo + (z + 1) * step, val: lo + a * step, pocP: lo + (poc + 0.5) * step, a, z, max: v[poc], haveVol };
+}
+
+// ---- drawing ----
+function drawVP() {
+  if (!S.ind.vp || !S.data.length) return;
+  const r = ts.getVisibleLogicalRange(); if (!r) return;
+  const n = S.data.length, from = Math.max(0, Math.floor(r.from)), to = Math.min(n - 1, Math.ceil(r.to)); if (to - from < 4) return;
+  const key = [from, to, n, S.mcfg.bins, S.data[to].volume].join('|');
+  if (S.vpKey !== key) { S.vp = computeVP(S.data, from, to, S.mcfg.bins, 70); S.vpKey = key; }
+  const vp = S.vp; if (!vp) return;
+  const maxW = Math.max(60, cw * 0.22);
+  ctx.save();
+  vp.v.forEach((x, k) => {
+    const yTop = p2y(vp.lo + (k + 1) * vp.step), yBot = p2y(vp.lo + k * vp.step); if (yTop == null || yBot == null) return;
+    const w = x / vp.max * maxW, inVA = k >= vp.a && k <= vp.z;
+    ctx.fillStyle = k === vp.poc ? 'rgba(255,152,0,.65)' : inVA ? 'rgba(91,155,213,.40)' : 'rgba(150,160,175,.24)';
+    ctx.fillRect(cw - w, yTop + 0.5, w, Math.max(1, yBot - yTop - 1));
+  });
+  const line = (p, col, lbl, dash) => {
+    const y = p2y(p); if (y == null) return;
+    ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.setLineDash(dash); ctx.beginPath(); ctx.moveTo(cw - maxW - 6, y); ctx.lineTo(cw, y); ctx.stroke(); ctx.setLineDash([]);
+    tag(`${lbl} ${fmtP(p)}`, cw - maxW - 8, y, col, 'right');
+  };
+  line(vp.pocP, '#ff9800', 'POC', []); line(vp.vah, '#5b9bd5', 'VAH', [4, 3]); line(vp.val, '#5b9bd5', 'VAL', [4, 3]);
+  ctx.restore();
+}
+function drawOB() {
+  const O = S.ob; if (!O || !S.ind.ob) return; const d = S.data;
+  ctx.save();
+  for (const o of O.list) {
+    if (!d[o.j]) continue;
+    const x1 = Math.max(0, t2x(d[o.j].time) ?? 0), y1 = p2y(o.hi), y2 = p2y(o.lo); if (y1 == null || y2 == null) continue;
+    const bull = o.type === 'bull', rgb = bull ? '38,166,154' : '239,83,80';
+    ctx.fillStyle = `rgba(${rgb},${o.strong ? 0.24 : 0.11})`; ctx.fillRect(x1, y1, cw - x1, y2 - y1);
+    ctx.strokeStyle = `rgba(${rgb},${o.strong ? 1 : 0.5})`; ctx.lineWidth = o.strong ? 2 : 1; ctx.strokeRect(x1, y1, cw - x1, y2 - y1);
+    ctx.fillStyle = `rgba(${rgb},1)`; ctx.font = (o.strong ? '700 ' : '') + '11px system-ui,sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    ctx.fillText((o.strong ? '★ Strong ' : '') + (bull ? 'Bull OB' : 'Bear OB'), x1 + 4, Math.min(y1, y2) + 3);
+  }
+  ctx.restore();
+}
+function drawLiq() {
+  const L = S.liq; if (!L || !S.ind.liq) return; const d = S.data;
+  ctx.save(); ctx.lineWidth = 1.4; ctx.setLineDash([2, 4]);
+  for (const c of L.pools) {
+    if (!d[c.i1]) continue;
+    const x1 = t2x(d[c.i1].time), y = p2y(c.p); if (x1 == null || y == null) continue;
+    ctx.strokeStyle = '#b388ff'; ctx.beginPath(); ctx.moveTo(Math.max(0, x1), y); ctx.lineTo(cw, y); ctx.stroke();
+    ctx.setLineDash([]); tag(`${c.t === 'H' ? 'EQH' : 'EQL'} liquidity ×${c.n}`, Math.max(4, x1), y + (c.t === 'H' ? -11 : 11), '#7e57c2'); ctx.setLineDash([2, 4]);
+  }
+  ctx.restore();
+}
+
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
   for (let i = 0; i < c.length; i++) {
@@ -493,6 +656,10 @@ function fillIndicators() {
   } else { S.sc = null; hideScalpUI(); }
   if (S.ind.brk) { const br = S.brk = computeBreakouts(d, S.bcfg); mk.push(...br.markers); notifyBrk(br); dirty = true; } else S.brk = null;
   if (S.ind.tl) { const tl = S.tl = computeTrend(d, S.bcfg.pv); mk.push(...tl.markers); notifyTl(tl); dirty = true; } else S.tl = null;
+  if (S.ind.liq) { const q = S.liq = computeLiquidity(d, S.bcfg.pv, S.mcfg.tol); mk.push(...q.markers); } else S.liq = null;
+  if (S.ind.ob) S.ob = computeOB(d, S.mcfg, S.bcfg.pv); else S.ob = null;
+  if (S.ind.weak) { const w = S.weak = computeWeak(d, S.bcfg.pv); mk.push(...w.markers); } else S.weak = null;
+  S.vpKey = null; dirty = true;
   mk.sort((a, b) => a.time - b.time);
   markers.setMarkers(mk); dirty = true;
   if (IS.macd) {
@@ -867,7 +1034,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
+  drawVP(); drawOB(); drawLiq(); drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1242,6 +1409,7 @@ function notifyBrk(br) {                         // toast when a breakout prints
   if (S.brkSeen === undefined) { S.brkSeen = key; return; }
   if (key && key !== S.brkSeen) { S.brkSeen = key; toast(`${m.dir > 0 ? 'Breakout UP (green)' : 'Breakdown (red)'} ${S.symbol} ${S.tf} @ ${fmtP(m.p)} · ${m.weak ? 'weak candle' : 'strong candle'}`); }
 }
+const SM_FIELDS = [['obk', 'Order block: impulse >= x ATR', 0.5, 0.1], ['strongK', 'Strong OB: impulse >= x ATR', 1, 0.1], ['tol', 'Equal highs/lows tolerance (x ATR)', 0.05, 0.05], ['bins', 'Volume profile rows', 10, 1]];
 const BK_FIELDS = [['pv', 'Swing strength (bars each side)', 2, 1], ['wk', 'Weak candle: body < x ATR', 0.1, 0.1], ['maxLines', 'Active lines per side', 1, 1]];
 function notifyScalp(sc) {                       // toast when a fresh signal appears on the newest closed candle
   const t = sc.trades[sc.trades.length - 1], key = t && t.i === S.data.length - (S.m.p === 'fx' ? 1 : 2) ? S.symbol + S.tf + S.data[t.i].time : null;
@@ -1285,6 +1453,14 @@ function buildHeader() {
     if (t.type === 'checkbox') S.scfg[k] = t.checked;
     else { const f = SC_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'showLast') v = Math.min(50, Math.round(v)); if (st1(f)) v = Math.round(v); S.scfg[k] = v; t.value = v; }
     store.set('scfg', S.scfg); fillIndicators();
+  });
+  $('#sm-grid').innerHTML = SM_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sm="${k}" min="${mn}" step="${st}" value="${S.mcfg[k]}"></label>`).join('') +
+    `<label class="chk"><input type="checkbox" data-sm="onlyStrong"${S.mcfg.onlyStrong ? ' checked' : ''}> Show only strong order blocks</label>`;
+  $('#sm-grid').addEventListener('change', e => {
+    const t = e.target, k = t.dataset.sm; if (!k) return;
+    if (t.type === 'checkbox') S.mcfg[k] = t.checked;
+    else { const f = SM_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'bins') v = Math.min(120, Math.round(v)); S.mcfg[k] = v; t.value = v; }
+    store.set('mcfg', S.mcfg); fillIndicators();
   });
   $('#bk-grid').innerHTML = BK_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-bk="${k}" min="${mn}" step="${st}" value="${S.bcfg[k]}"></label>`).join('') +
     `<label class="chk"><input type="checkbox" data-bk="showWeak"${S.bcfg.showWeak ? ' checked' : ''}> Mark weak-candle breakouts</label>`;
@@ -1398,6 +1574,12 @@ function analyze() {
 
   const ST = stoch(d), sk = ST.k[n], sdv = ST.d[n];
   if (sk != null) add('Stochastic (14,3,3)', `%K ${sk.toFixed(1)} · %D ${sdv.toFixed(1)}${sk <= S.cfg.slo ? ` · swing-low zone (≤${S.cfg.slo})` : sk >= S.cfg.shi ? ` · swing-high zone (≥${S.cfg.shi})` : sk > sdv ? ' · %K above %D' : ' · %K below %D'}`, 0, false);
+  const vp = computeVP(d, Math.max(0, n - 199), n, 40, 70);
+  if (vp) add('Volume profile (200 bars)', `POC ${fmtP(vp.pocP)} · VAH ${fmtP(vp.vah)} · VAL ${fmtP(vp.val)} · ${price > vp.vah ? 'price above value area' : price < vp.val ? 'price below value area' : price >= vp.pocP ? 'inside, above POC' : 'inside, below POC'}`, 0, false);
+  const strongOB = computeOB(d, S.mcfg, S.bcfg.pv).list.filter(o => o.strong), obAbove = strongOB.filter(o => o.lo > price).sort((a, b) => a.lo - b.lo)[0], obBelow = strongOB.filter(o => o.hi < price).sort((a, b) => b.hi - a.hi)[0];
+  add('Strong order blocks', `${obAbove ? 'above ' + fmtP(obAbove.lo) + '–' + fmtP(obAbove.hi) + ' (' + obAbove.type + ')' : 'none above'} · ${obBelow ? 'below ' + fmtP(obBelow.lo) + '–' + fmtP(obBelow.hi) + ' (' + obBelow.type + ')' : 'none below'}`, 0, false);
+  const pools = computeLiquidity(d, S.bcfg.pv, S.mcfg.tol).pools, lqUp = pools.filter(c => c.p > price).sort((a, b) => a.p - b.p)[0], lqDn = pools.filter(c => c.p < price).sort((a, b) => b.p - a.p)[0];
+  add('Nearest liquidity', `${lqUp ? 'above ' + fmtP(lqUp.p) + ' (EQH ×' + lqUp.n + ')' : 'none above'} · ${lqDn ? 'below ' + fmtP(lqDn.p) + ' (EQL ×' + lqDn.n + ')' : 'none below'}`, 0, false);
   const bo = computeBreakouts(d, S.bcfg).last;
   if (bo) { const ago = n - bo.i; add('Last breakout', `${bo.dir > 0 ? 'Up (green)' : 'Down (red)'} · ${bo.weak ? 'weak' : 'strong'} candle · ${ago} bars ago`, 0, false); }
   const pb = (price - B.lo[n]) / (B.up[n] - B.lo[n]);
