@@ -11,12 +11,12 @@ if (!CanvasRenderingContext2D.prototype.roundRect) CanvasRenderingContext2D.prot
    Config / state
    ====================================================================== */
 const CRYPTO = ['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','TRXUSDT','LINKUSDT','DOTUSDT','LTCUSDT','BCHUSDT','NEARUSDT','ATOMUSDT','UNIUSDT','APTUSDT','ARBUSDT','OPUSDT','SUIUSDT','PEPEUSDT','SHIBUSDT','TONUSDT','INJUSDT','FILUSDT','ETCUSDT','XLMUSDT','AAVEUSDT','ETHBTC','SOLBTC'];
-const TFS = [['1m',60],['5m',300],['15m',900],['1h',3600],['4h',14400],['1d',86400],['1w',604800]];
+const TFS = [['1m',60],['5m',300],['15m',900],['30m',1800],['1h',3600],['4h',14400],['1d',86400],['1w',604800]];
 const TF_SEC = Object.fromEntries(TFS);
 const API = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const WSBASE = 'wss://data-stream.binance.vision/ws/';
 const BG = 'https://api.bitget.com';
-const BG_G = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
+const BG_G = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
 // ECB reference-rate currencies (Frankfurter API) – any pair of these works as daily forex
 const FXC = { AUD:'Australian Dollar', BRL:'Brazilian Real', CAD:'Canadian Dollar', CHF:'Swiss Franc', CNY:'Chinese Yuan', CZK:'Czech Koruna', DKK:'Danish Krone', EUR:'Euro', GBP:'British Pound', HKD:'Hong Kong Dollar', HUF:'Hungarian Forint', IDR:'Indonesian Rupiah', ILS:'Israeli Shekel', INR:'Indian Rupee', ISK:'Icelandic Krona', JPY:'Japanese Yen', KRW:'South Korean Won', MXN:'Mexican Peso', MYR:'Malaysian Ringgit', NOK:'Norwegian Krone', NZD:'New Zealand Dollar', PHP:'Philippine Peso', PLN:'Polish Zloty', RON:'Romanian Leu', SEK:'Swedish Krona', SGD:'Singapore Dollar', THB:'Thai Baht', TRY:'Turkish Lira', USD:'US Dollar', ZAR:'South African Rand' };
 const CATALOG = [];
@@ -328,8 +328,8 @@ const fxCache = new Map();
 const PX = '/x';
 const BN_BASES = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const OKX = 'https://www.okx.com';
-const OKX_B = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
-const BGS_G = { '1m': '1min', '5m': '5min', '15m': '15min', '1h': '1h', '4h': '4h', '1d': '1day', '1w': '1week' };
+const OKX_B = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
+const BGS_G = { '1m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '1h': '1h', '4h': '4h', '1d': '1day', '1w': '1week' };
 const okxSpot = s => { const m = /^(.+?)(USDT|USDC|FDUSD|BTC|ETH|EUR)$/.exec(s); return m ? m[1] + '-' + m[2] : s; };
 const okxSwap = s => s.replace(/USDT$/, '') + '-USDT-SWAP';
 const mkBn = bases => ({
