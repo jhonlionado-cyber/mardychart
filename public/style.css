@@ -223,3 +223,5 @@ html.embed #top{min-height:42px;padding:4px 8px;gap:8px}
 #sig-banner div{flex:1;font-size:15px}
 #sig-banner small{display:block;font-size:12px;opacity:.85;margin-top:3px}
 #sig-banner button{background:none;border:0;color:inherit;font-size:16px;cursor:pointer}
+
+.sc-grid select{width:70px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 4px;outline:none}

@@ -68,8 +68,9 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false }, store.get('ind', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false, mtf: true }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
+  mtf: Object.assign({ tf: '4h', trend: true, hl: true }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
   sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
   mcfg: Object.assign({ obk: 1.5, strongK: 2.5, tol: 0.25, bins: 40, onlyStrong: false }, store.get('mcfg', {})),   // smart money: OB impulse (x ATR), strong OB (x ATR), equal-level tolerance (x ATR), profile rows, only strong OBs
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
@@ -557,6 +558,54 @@ function computeSig(d, c) {
   const markers = sigs.slice(-25).map(x => ({ time: d[x.i].time, position: x.dir > 0 ? 'belowBar' : 'aboveBar', color: x.dir > 0 ? '#00e676' : '#ff1744', shape: x.dir > 0 ? 'arrowUp' : 'arrowDown', text: x.dir > 0 ? 'BUY' : 'SELL' }));
   return { K, D, M, sigs, markers, end };
 }
+/* ======================================================================
+   Higher-timeframe overlay (default 4H): its trend lines and each candle's previous high / low, shown on every lower timeframe
+   ====================================================================== */
+const MTF = { data: null, key: '', trend: null, loading: false, warned: false };
+const mtfKey = () => S.symbol + '|' + S.mtf.tf;
+const mtfActive = () => S.ind.mtf && TF_SEC[S.mtf.tf] > TF_SEC[S.tf];
+async function loadMtf(force) {
+  if (!S.ind.mtf) return;
+  const tf = S.mtf.tf;
+  if (TF_SEC[tf] <= TF_SEC[S.tf]) { dirty = true; return; }                     // nothing to add on the same / higher timeframe
+  if (!PROV[S.m.p].tfs.includes(tf)) { MTF.data = MTF.trend = null; dirty = true; if (!MTF.warned) { MTF.warned = true; toast(`${tf.toUpperCase()} candles are not available for ${S.symbol}`); } return; }
+  const key = mtfKey(), last = MTF.data && MTF.data.length ? MTF.data[MTF.data.length - 1].time : 0;
+  const stale = !MTF.data || MTF.key !== key || Date.now() / 1000 >= last + TF_SEC[tf];   // a new higher-timeframe candle has started
+  if ((!force && !stale) || MTF.loading) return;
+  MTF.loading = true;
+  try {
+    const mm = Object.assign({}, S.m); delete mm.src;                          // do not disturb the main chart's data source
+    const data = await PROV[S.m.p].klines(mm, tf, 0, 500);
+    if (key !== mtfKey()) return;
+    MTF.data = data; MTF.key = key; MTF.trend = computeTrend(data, S.bcfg.pv); dirty = true;
+  } catch { /* try again on the next tick */ } finally { MTF.loading = false; }
+}
+setInterval(() => loadMtf(false), 30000);
+function drawMtf() {
+  if (!mtfActive() || !MTF.data || MTF.key !== mtfKey()) return;
+  const H = MTF.data, sec = TF_SEC[S.mtf.tf], lab = S.mtf.tf.toUpperCase();
+  if (S.mtf.hl) {
+    const r = ts.getVisibleLogicalRange();
+    if (r) {
+      const t0 = l2t(Math.max(0, r.from)), t1 = l2t(r.to);
+      ctx.save(); ctx.lineWidth = 1.7; ctx.lineCap = 'round';
+      let px = null;
+      for (let k = 1; k < H.length; k++) {
+        const b = H[k], isLast = k === H.length - 1;
+        if (b.time + sec < t0 || b.time > t1) { px = null; continue; }
+        const x1 = t2x(b.time), x2 = isLast ? cw : t2x(b.time + sec), yH = p2y(H[k - 1].high), yL = p2y(H[k - 1].low);
+        if (x1 == null || x2 == null || yH == null || yL == null) { px = null; continue; }
+        if (px) { ctx.strokeStyle = 'rgba(160,170,185,.35)'; ctx.lineWidth = 1; for (const [a, c] of [[px.yH, yH], [px.yL, yL]]) { ctx.beginPath(); ctx.moveTo(x1, a); ctx.lineTo(x1, c); ctx.stroke(); } ctx.lineWidth = 1.7; }
+        ctx.strokeStyle = '#ff7043'; ctx.beginPath(); ctx.moveTo(x1, yH); ctx.lineTo(x2, yH); ctx.stroke();
+        ctx.strokeStyle = '#29b6f6'; ctx.beginPath(); ctx.moveTo(x1, yL); ctx.lineTo(x2, yL); ctx.stroke();
+        if (isLast) { tag(`${lab} prev H ${fmtP(H[k - 1].high)}`, cw - 4, yH - 11, '#e64a19', 'right'); tag(`${lab} prev L ${fmtP(H[k - 1].low)}`, cw - 4, yL + 11, '#0288d1', 'right'); }
+        px = { yH, yL };
+      }
+      ctx.restore();
+    }
+  }
+  if (S.mtf.trend && MTF.trend) drawTrendOn(MTF.trend, H, { w: 2.6, wBroken: 3, res: '#ffb74d', sup: '#4fc3f7', label: lab });
+}
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
   for (let i = 0; i < c.length; i++) {
@@ -688,6 +737,7 @@ function fillIndicators() {
   } else { S.sc = null; hideScalpUI(); }
   if (S.ind.brk) { const br = S.brk = computeBreakouts(d, S.bcfg); mk.push(...br.markers); notifyBrk(br); dirty = true; } else S.brk = null;
   if (S.ind.tl) { const tl = S.tl = computeTrend(d, S.bcfg.pv); mk.push(...tl.markers); notifyTl(tl); dirty = true; } else S.tl = null;
+  if (S.ind.mtf) loadMtf(false); else { MTF.data = MTF.trend = null; }
   if (IS.sig) {
     const g = S.sg = computeSig(d, S.sgc);
     IS.sig[0].setData(pts(g.K)); IS.sig[1].setData(pts(g.D)); IS.sig[2].setData(pts(g.M));
@@ -876,7 +926,7 @@ async function load(first = false) {
     fillIndicators();
     fitView();
     S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
-    startFeed(); loadTicker();
+    startFeed(); loadTicker(); MTF.warned = false; loadMtf(true);
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
     if (S.panelOpen) renderPanel();
@@ -1071,7 +1121,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawVP(); drawOB(); drawLiq(); drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
+  drawVP(); drawMtf(); drawOB(); drawLiq(); drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1420,8 +1470,8 @@ function drawBrkLines() {
   }
   ctx.restore();
 }
-function drawTrendLines() {
-  const T = S.tl; if (!T || !S.ind.tl) return; const d = S.data;
+function drawTrendLines() { if (S.tl && S.ind.tl) drawTrendOn(S.tl, S.data, {}); }
+function drawTrendOn(T, d, o) {
   ctx.save(); ctx.lineCap = 'round';
   for (const ln of T.lines) {
     if (!d[ln.i1] || !d[ln.i2]) continue;
@@ -1429,10 +1479,11 @@ function drawTrendLines() {
     let ex, ey;
     if (ln.endI == null) { const e = extendRay({ x: x1, y: y1 }, { x: x2, y: y2 }); ex = e.x; ey = e.y; }        // active line: extend to the current price and beyond
     else { ex = t2x(d[ln.endI].time); ey = p2y(ln.p1 + (ln.p2 - ln.p1) / (ln.i2 - ln.i1) * (ln.endI - ln.i1)); if (ex == null || ey == null) continue; }
-    ctx.strokeStyle = ln.endI == null ? (ln.kind === 'res' ? '#ff9800' : '#42a5f5') : (ln.dir > 0 ? UP : DOWN);
-    ctx.lineWidth = ln.endI == null ? 1.8 : 2.4; ctx.setLineDash([]);
+    ctx.strokeStyle = ln.endI == null ? (ln.kind === 'res' ? (o.res || '#ff9800') : (o.sup || '#42a5f5')) : (ln.dir > 0 ? UP : DOWN);
+    ctx.lineWidth = ln.endI == null ? (o.w || 1.8) : (o.wBroken || 2.4); ctx.setLineDash([]);
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(ex, ey); ctx.stroke();
     ctx.fillStyle = ctx.strokeStyle; for (const [x, y] of [[x1, y1], [x2, y2]]) { ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 6.283); ctx.fill(); }
+    if (o.label && x2 > 0 && x2 < cw) tag(o.label + (ln.kind === 'res' ? ' trend R' : ' trend S') + (ln.endI == null ? '' : ln.dir > 0 ? ' ↑' : ' ↓'), x2 + 8, y2 + (ln.kind === 'res' ? -12 : 12), ctx.strokeStyle);
   }
   ctx.restore();
 }
@@ -1517,6 +1568,13 @@ function buildHeader() {
     if (t.type === 'checkbox') S.scfg[k] = t.checked;
     else { const f = SC_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'showLast') v = Math.min(50, Math.round(v)); if (st1(f)) v = Math.round(v); S.scfg[k] = v; t.value = v; }
     store.set('scfg', S.scfg); fillIndicators();
+  });
+  $('#mtf-grid').innerHTML = `<label>Timeframe<select data-mtf="tf">${['1h', '4h', '1d'].map(t => `<option value="${t}"${S.mtf.tf === t ? ' selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select></label>` +
+    `<label class="chk"><input type="checkbox" data-mtf="trend"${S.mtf.trend ? ' checked' : ''}> Trend lines (resistance / support)</label><label class="chk"><input type="checkbox" data-mtf="hl"${S.mtf.hl ? ' checked' : ''}> Previous candle high / low (step lines)</label>`;
+  $('#mtf-grid').addEventListener('change', e => {
+    const t = e.target, k = t.dataset.mtf; if (!k) return;
+    if (t.type === 'checkbox') S.mtf[k] = t.checked; else { S.mtf.tf = t.value; MTF.data = MTF.trend = null; MTF.warned = false; }
+    store.set('mtf', S.mtf); dirty = true; loadMtf(true);
   });
   $('#sg-grid').innerHTML = SG_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sg="${k}" min="${mn}" step="${st}" value="${S.sgc[k]}"></label>`).join('') +
     `<label class="chk"><input type="checkbox" data-sg="needMom"${S.sgc.needMom ? ' checked' : ''}> Require momentum to confirm</label><label class="chk"><input type="checkbox" data-sg="sound"${S.sgc.sound ? ' checked' : ''}> Alert sound</label><label class="chk"><input type="checkbox" data-sg="notify"${S.sgc.notify && window.Notification && Notification.permission === 'granted' ? ' checked' : ''}> Browser notification</label>`;
@@ -1653,6 +1711,7 @@ function analyze() {
 
   const ST = stoch(d), sk = ST.k[n], sdv = ST.d[n];
   if (sk != null) add('Stochastic (14,3,3)', `%K ${sk.toFixed(1)} · %D ${sdv.toFixed(1)}${sk <= S.cfg.slo ? ` · swing-low zone (≤${S.cfg.slo})` : sk >= S.cfg.shi ? ` · swing-high zone (≥${S.cfg.shi})` : sk > sdv ? ' · %K above %D' : ' · %K below %D'}`, 0, false);
+  if (MTF.data && MTF.key === mtfKey() && MTF.data.length > 1 && mtfActive()) { const pb = MTF.data[MTF.data.length - 2]; add(`${S.mtf.tf.toUpperCase()} previous candle`, `High ${fmtP(pb.high)} · Low ${fmtP(pb.low)} · price ${price > pb.high ? 'above the high' : price < pb.low ? 'below the low' : 'inside the range'}`, 0, false); }
   const sg = computeSig(d, S.sgc), lastSig = sg.sigs[sg.sigs.length - 1];
   add(`Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} + Mom ${S.sgc.ml}`, `%K ${sg.K[n] == null ? '-' : sg.K[n].toFixed(1)} · %D ${sg.D[n] == null ? '-' : sg.D[n].toFixed(1)} · Mom ${sg.M[n] == null ? '-' : fmtP(sg.M[n])} · ${lastSig ? 'last ' + (lastSig.dir > 0 ? 'BUY' : 'SELL') + ' ' + (n - lastSig.i) + ' bars ago' : 'no signal yet'} (${sg.sigs.filter(x => x.dir > 0).length} buy / ${sg.sigs.filter(x => x.dir < 0).length} sell loaded)`, 0, false);
   const vp = computeVP(d, Math.max(0, n - 199), n, 40, 70);
@@ -1745,5 +1804,5 @@ if (EMBED) window.addEventListener('message', e => {
 });
 const lyEl = $('#layouts');
 if (lyEl && window.mountLayouts) window.mountLayouts(lyEl, 1, n => { location.href = n === 1 ? 'index.html' : `multi.html?n=${n}&s=${encodeURIComponent(S.symbol)}`; });
-window.__mc = { S, chart, candle, t2x, fireSig, getCw: () => cw, getCh: () => ch };   // handy for debugging
+window.__mc = { S, chart, candle, t2x, fireSig, MTF, getCw: () => cw, getCh: () => ch };   // handy for debugging
 })();
