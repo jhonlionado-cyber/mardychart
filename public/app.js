@@ -68,8 +68,9 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false }, store.get('ind', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zz: 0 }, store.get('cfg', {})),
+  bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
   scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
   tool: 'cursor',
   drawings: [],
@@ -275,6 +276,45 @@ function computeScalp(d, c) {
     wr: total ? 100 * wins / total : null, avgWin: wins ? sumWin / wins : null, avgLoss: losses ? sumLoss / losses : null,
     expect: total ? (sumWin - sumLoss) / total : null, pf: sumLoss > 0 ? sumWin / sumLoss : null };
 }
+// Breakout lines: horizontal support / resistance from confirmed swing points; a candle CLOSING through a line is a breakout.
+// Weak candle = small body (< wk x ATR) or body under half of its range (long wicks) -> the weak ones are flagged separately.
+function computeBreakouts(d, c) {
+  const n = d.length, A = atr(d, 14), L = c.pv, end = S.m.p === 'fx' ? n : n - 1;
+  const act = [], done = [], marks = [];
+  for (let i = 1; i < end; i++) {
+    const p = i - L;
+    if (p >= L) {                                    // swing point at p is confirmed once L more bars have printed
+      let isH = true, isL = true;
+      for (let j = 1; j <= L; j++) {
+        if (d[p].high <= d[p - j].high || d[p].high < d[p + j].high) isH = false;
+        if (d[p].low >= d[p - j].low || d[p].low > d[p + j].low) isL = false;
+      }
+      if (isH) act.push({ i: p, p: d[p].high, type: 'res' });
+      if (isL) act.push({ i: p, p: d[p].low, type: 'sup' });
+    }
+    const b = d[i], body = Math.abs(b.close - b.open), rng = b.high - b.low || 1e-9;
+    let mark = null;
+    for (let k = act.length - 1; k >= 0; k--) {
+      const lv = act[k], up = lv.type === 'res' && b.close > lv.p, dn = lv.type === 'sup' && b.close < lv.p;
+      if (!up && !dn) continue;
+      const dir = up ? 1 : -1, weak = A[i] != null && (body < c.wk * A[i] || body / rng < 0.5);
+      done.push({ i: lv.i, bi: i, p: lv.p, dir, weak }); act.splice(k, 1);
+      if (!mark) mark = { i, dir, weak, p: lv.p };
+    }
+    if (mark) marks.push(mark);
+  }
+  const recent = marks.slice(-8), keep = new Set(recent.map(m => m.i));
+  const res = act.filter(a => a.type === 'res').slice(-c.maxLines), sup = act.filter(a => a.type === 'sup').slice(-c.maxLines);
+  const lines = [];
+  for (const a of res.concat(sup)) lines.push({ t1: d[a.i].time, t2: null, p: a.p, col: a.type === 'res' ? '#c9a24a' : '#5b9bd5', w: 1, dash: true });
+  for (const x of done) if (keep.has(x.bi)) lines.push({ t1: d[x.i].time, t2: d[x.bi].time, p: x.p, col: x.dir > 0 ? UP : DOWN, w: x.weak ? 1.5 : 2.2, dash: x.weak });
+  const shown = marks.filter(m => c.showWeak || !m.weak).slice(-12);
+  const mk = shown.map(m => ({
+    time: d[m.i].time, position: m.dir > 0 ? 'belowBar' : 'aboveBar', color: (m.dir > 0 ? UP : DOWN) + (m.weak ? '99' : ''),
+    shape: m.weak ? 'circle' : (m.dir > 0 ? 'arrowUp' : 'arrowDown'), text: m.weak ? 'weak' : 'BO',
+  }));
+  return { lines, markers: mk, marks, last: marks[marks.length - 1] || null, end };
+}
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
   for (let i = 0; i < c.length; i++) {
@@ -390,6 +430,7 @@ function fillIndicators() {
     IS.scalp[0].setData(pts(sc.eF)); IS.scalp[1].setData(pts(sc.eS));
     mk.push(...sc.markers); renderScalpUI(sc); notifyScalp(sc);
   } else { S.sc = null; hideScalpUI(); }
+  if (S.ind.brk) { const br = S.brk = computeBreakouts(d, S.bcfg); mk.push(...br.markers); notifyBrk(br); dirty = true; } else S.brk = null;
   mk.sort((a, b) => a.time - b.time);
   markers.setMarkers(mk); dirty = true;
   if (IS.macd) {
@@ -568,7 +609,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    S.scSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
+    S.scSeen = undefined; S.brkSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker();
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -764,7 +805,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawNewsLines(); drawScalpLines();
+  drawNewsLines(); drawBrkLines(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1103,6 +1144,22 @@ function renderScalpUI(sc) {
 }
 function hideScalpUI() { $('#sc-stats').hidden = $('#sc-sess').hidden = true; }
 function placeScalpUI() { for (const el of [$('#sc-stats'), $('#sc-sess')]) if (!el.hidden) el.style.top = Math.max(40, ch - el.offsetHeight - 8) + 'px'; }
+function drawBrkLines() {
+  const L = S.brk && S.brk.lines; if (!L || !S.ind.brk) return;
+  ctx.save();
+  for (const l of L) {
+    const x1 = t2x(l.t1), x2 = l.t2 == null ? cw : t2x(l.t2), y = p2y(l.p); if (x1 == null || x2 == null || y == null) continue;
+    ctx.strokeStyle = l.col; ctx.lineWidth = l.w; ctx.setLineDash(l.dash ? [6, 5] : []);
+    ctx.beginPath(); ctx.moveTo(Math.max(x1, -5), y); ctx.lineTo(x2, y); ctx.stroke();
+  }
+  ctx.restore();
+}
+function notifyBrk(br) {                         // toast when a breakout prints on the newest closed candle
+  const m = br.last, key = m && m.i === br.end - 1 ? S.symbol + S.tf + S.data[m.i].time : null;
+  if (S.brkSeen === undefined) { S.brkSeen = key; return; }
+  if (key && key !== S.brkSeen) { S.brkSeen = key; toast(`${m.dir > 0 ? 'Breakout UP (green)' : 'Breakdown (red)'} ${S.symbol} ${S.tf} @ ${fmtP(m.p)} · ${m.weak ? 'weak candle' : 'strong candle'}`); }
+}
+const BK_FIELDS = [['pv', 'Swing strength (bars each side)', 2, 1], ['wk', 'Weak candle: body < x ATR', 0.1, 0.1], ['maxLines', 'Active lines per side', 1, 1]];
 function notifyScalp(sc) {                       // toast when a fresh signal appears on the newest closed candle
   const t = sc.trades[sc.trades.length - 1], key = t && t.i === S.data.length - (S.m.p === 'fx' ? 1 : 2) ? S.symbol + S.tf + S.data[t.i].time : null;
   if (S.scSeen === undefined) { S.scSeen = key; return; }
@@ -1147,6 +1204,14 @@ function buildHeader() {
     if (t.type === 'checkbox') S.scfg[k] = t.checked;
     else { const f = SC_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'showLast') v = Math.min(50, Math.round(v)); if (st1(f)) v = Math.round(v); S.scfg[k] = v; t.value = v; }
     store.set('scfg', S.scfg); fillIndicators();
+  });
+  $('#bk-grid').innerHTML = BK_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-bk="${k}" min="${mn}" step="${st}" value="${S.bcfg[k]}"></label>`).join('') +
+    `<label class="chk"><input type="checkbox" data-bk="showWeak"${S.bcfg.showWeak ? ' checked' : ''}> Mark weak-candle breakouts</label>`;
+  $('#bk-grid').addEventListener('change', e => {
+    const t = e.target, k = t.dataset.bk; if (!k) return;
+    if (t.type === 'checkbox') S.bcfg[k] = t.checked;
+    else { const f = BK_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (f[3] === 1) v = Math.round(v); S.bcfg[k] = v; t.value = v; }
+    store.set('bcfg', S.bcfg); fillIndicators();
   });
   menu.querySelectorAll('input[data-cfg]').forEach(i => { const v = S.cfg[i.dataset.cfg]; i.value = v || ''; });
   $('#err-retry').addEventListener('click', () => load(true));
@@ -1252,6 +1317,8 @@ function analyze() {
 
   const ST = stoch(d), sk = ST.k[n], sdv = ST.d[n];
   if (sk != null) add('Stochastic (14,3,3)', `%K ${sk.toFixed(1)} · %D ${sdv.toFixed(1)}${sk <= S.cfg.slo ? ` · swing-low zone (≤${S.cfg.slo})` : sk >= S.cfg.shi ? ` · swing-high zone (≥${S.cfg.shi})` : sk > sdv ? ' · %K above %D' : ' · %K below %D'}`, 0, false);
+  const bo = computeBreakouts(d, S.bcfg).last;
+  if (bo) { const ago = n - bo.i; add('Last breakout', `${bo.dir > 0 ? 'Up (green)' : 'Down (red)'} · ${bo.weak ? 'weak' : 'strong'} candle · ${ago} bars ago`, 0, false); }
   const pb = (price - B.lo[n]) / (B.up[n] - B.lo[n]);
   const bw = B.up.map((u, i) => u == null ? null : (u - B.lo[i]) / B.mid[i]).filter(x => x != null).slice(-120);
   const bwNow = bw[bw.length - 1], rank = bw.filter(x => x <= bwNow).length / bw.length;
