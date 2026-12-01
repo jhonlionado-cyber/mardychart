@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ChartLite – Free Crypto Charts with Drawing Tools</title>
+<meta name="description" content="Free live crypto charts. Draw trend lines, Fibonacci, rectangles and measure moves, add indicators and get an instant technical analysis summary. No sign-up.">
+<meta name="theme-color" content="#0e1117">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232962ff'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="logo">C</span><span class="brand-name">ChartLite</span></div>
+
+  <div class="sym-box">
+    <input id="symbol" list="pairs" value="BTCUSDT" spellcheck="false" autocomplete="off" aria-label="Symbol" title="Type a symbol, e.g. SOLUSDT, and press Enter">
+    <datalist id="pairs"></datalist>
+  </div>
+
+  <div id="tfs" class="seg" role="group" aria-label="Timeframe"></div>
+
+  <div class="ticker" id="ticker" aria-live="polite">
+    <span id="tk-price" class="tk-price">--</span>
+    <span id="tk-chg" class="tk-chg">--</span>
+  </div>
+
+  <div class="spacer"></div>
+
+  <div class="menu-wrap">
+    <button id="btn-ind" class="btn" aria-haspopup="true" aria-expanded="false">
+      <svg viewBox="0 0 24 24" class="ic"><path d="M3 17l5-6 4 3 8-9"/><path d="M3 21h18"/></svg><span class="lbl">Indicators</span>
+    </button>
+    <div id="ind-menu" class="menu" hidden>
+      <label><input type="checkbox" data-ind="sma20"> <i style="background:#f5a623"></i> SMA 20</label>
+      <label><input type="checkbox" data-ind="ema50"> <i style="background:#42a5f5"></i> EMA 50</label>
+      <label><input type="checkbox" data-ind="ema200"> <i style="background:#ab47bc"></i> EMA 200</label>
+      <label><input type="checkbox" data-ind="bb"> <i style="background:#7c8cff"></i> Bollinger Bands (20, 2)</label>
+      <label><input type="checkbox" data-ind="vol"> <i style="background:#78909c"></i> Volume</label>
+      <hr>
+      <label><input type="checkbox" data-ind="rsi"> <i style="background:#ba68c8"></i> RSI (14)</label>
+      <label><input type="checkbox" data-ind="macd"> <i style="background:#26c6da"></i> MACD (12, 26, 9)</label>
+    </div>
+  </div>
+  <button id="btn-analyze" class="btn primary">
+    <svg viewBox="0 0 24 24" class="ic"><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/><circle cx="12" cy="12" r="4"/></svg><span class="lbl">Analyze</span>
+  </button>
+  <button id="btn-shot" class="btn icon" title="Save chart as image" aria-label="Save chart as image">
+    <svg viewBox="0 0 24 24" class="ic"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+  </button>
+  <button id="btn-theme" class="btn icon" title="Light / dark" aria-label="Toggle theme">
+    <svg viewBox="0 0 24 24" class="ic"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
+  </button>
+</header>
+
+<main>
+  <aside id="tools" aria-label="Drawing tools"></aside>
+
+  <section id="stage">
+    <div id="legend"></div>
+    <div id="wrap">
+      <div id="chart"></div>
+      <canvas id="overlay"></canvas>
+    </div>
+    <div id="toast" role="status"></div>
+  </section>
+
+  <aside id="panel" hidden aria-label="Analysis">
+    <div class="panel-head">
+      <strong>Analysis</strong>
+      <span id="panel-sub" class="muted"></span>
+      <button id="panel-close" class="btn icon" aria-label="Close">✕</button>
+    </div>
+    <div id="panel-body"></div>
+  </aside>
+</main>
+
+<script src="vendor/lightweight-charts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
