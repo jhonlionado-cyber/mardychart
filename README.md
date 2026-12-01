@@ -5,9 +5,11 @@ Pure static site (HTML/CSS/JS), so it hosts for free on Render.
 
 - **Markets:** crypto (Binance, live WebSocket; any Binance symbol works), gold / silver / platinum / palladium / copper, EUR/USD, GBP/USD, S&P 500, Nasdaq 100, DXY and a few stocks (Bitget public market data, polled every 3s), plus **any forex cross of 30 ECB currencies** as daily candles (Frankfurter API). Searchable symbol picker.
 - **Drawing tools:** trend line, ray, horizontal/vertical line, rectangle, Fibonacci retracement, brush, text, measure. Magnet snap, undo, move/resize, color/width. Drawings are saved per symbol in the browser.
-- **Indicators:** SMA, EMA 50/200, Bollinger Bands, Volume, RSI, MACD.
+- **Indicators:** SMA, EMA 50/200, Bollinger Bands, Volume, RSI, MACD, Stochastic (14,3,3) with adjustable swing-low/high levels (default 2 / 98) and arrow signals, ZigZag (auto or fixed deviation %).
 - **Analyze:** trend / momentum / volatility signals, support and resistance levels, one-click auto levels and auto Fibonacci.
 - Dark/light theme, mobile friendly, save chart as PNG.
+
+**Reliability:** crypto candles try Binance first, then Bitget spot, then OKX (some regions/ISPs block Binance); live updates fall back from WebSocket to polling; a clear error + retry is shown if every source is blocked.
 
 Charts by [TradingView Lightweight Charts](https://github.com/tradingview/lightweight-charts) (Apache-2.0, attribution kept in the footer and chart).
 Educational tool, not financial advice.

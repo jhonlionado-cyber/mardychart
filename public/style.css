@@ -124,3 +124,13 @@ footer.credit a{color:inherit}
 .pk-empty{padding:14px 10px;color:var(--muted);font-size:13px}
 .seg button:disabled{opacity:.3;cursor:not-allowed}
 .seg button:disabled:hover{background:none;color:var(--muted)}
+
+#err{position:absolute;inset:0;z-index:12;display:grid;place-items:center;padding:16px;background:color-mix(in srgb,var(--bg) 82%,transparent)}
+#err[hidden]{display:none}
+.err-box{max-width:420px;text-align:center;background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:var(--shadow)}
+.err-box p{color:var(--muted);margin:8px 0 14px}
+
+.menu .cfg{display:flex;align-items:center;gap:6px;padding:0 8px 6px 30px;color:var(--muted);font-size:12.5px}
+.menu .cfg input{width:62px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 6px;outline:none}
+.menu .cfg input:focus{border-color:var(--accent)}
+.menu{max-height:calc(100vh - 70px);overflow-y:auto}

@@ -5,6 +5,7 @@
 const LW = window.LightweightCharts;
 const { createChart, CandlestickSeries, HistogramSeries, LineSeries, CrosshairMode } = LW;
 const $ = (s, r = document) => r.querySelector(s);
+if (!CanvasRenderingContext2D.prototype.roundRect) CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h) { this.rect(x, y, w, h); };
 
 /* ======================================================================
    Config / state
@@ -61,7 +62,8 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false }, store.get('ind', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false }, store.get('ind', {})),
+  cfg: Object.assign({ slo: 2, shi: 98, zz: 0 }, store.get('cfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
   tool: 'cursor',
   drawings: [],
   selected: null,
@@ -101,6 +103,7 @@ const candle = chart.addSeries(CandlestickSeries, {
   upColor: UP, downColor: DOWN, borderUpColor: UP, borderDownColor: DOWN, wickUpColor: UP, wickDownColor: DOWN,
 });
 let IS = {}; // indicator series
+const markers = LW.createSeriesMarkers(candle, []);
 
 function tickFmt(t, type) {
   const d = new Date(t * 1000);
@@ -135,6 +138,42 @@ function ema(v, n) {
   const k = 2 / (n + 1); let s = 0; for (let i = f; i < f + n; i++) s += v[i]; let e = s / n; o[f + n - 1] = e;
   for (let i = f + n; i < v.length; i++) { e = v[i] * k + e * (1 - k); o[i] = e; }
   return o;
+}
+function smaN(v, n) { const f = v.findIndex(x => x != null), o = Array(v.length).fill(null); if (f < 0) return o; sma(v.slice(f), n).forEach((x, i) => { o[f + i] = x; }); return o; }
+function stoch(d, n = 14, ks = 3, ds = 3) {
+  const raw = d.map((b, i) => {
+    if (i < n - 1) return null; let hh = -Infinity, ll = Infinity;
+    for (let j = i - n + 1; j <= i; j++) { if (d[j].high > hh) hh = d[j].high; if (d[j].low < ll) ll = d[j].low; }
+    return hh === ll ? 50 : (b.close - ll) / (hh - ll) * 100;
+  });
+  const k = smaN(raw, ks); return { k, d: smaN(k, ds) };
+}
+// ZigZag: connect swing highs/lows that reverse by at least `dev` percent
+function zigzag(d, dev) {
+  const n = d.length, piv = []; if (n < 3) return piv;
+  let dir = 0, ext = null, hi = { i: 0, p: d[0].high }, lo = { i: 0, p: d[0].low };
+  for (let i = 1; i < n; i++) {
+    const h = d[i].high, l = d[i].low;
+    if (dir === 0) {
+      if (h > hi.p) hi = { i, p: h }; if (l < lo.p) lo = { i, p: l };
+      if ((hi.p - lo.p) / lo.p * 100 >= dev) {
+        if (hi.i > lo.i) { piv.push(lo); dir = 1; ext = hi; } else { piv.push(hi); dir = -1; ext = lo; }
+      }
+    } else if (dir === 1) {
+      if (h > ext.p) ext = { i, p: h };
+      else if ((ext.p - l) / ext.p * 100 >= dev) { piv.push(ext); dir = -1; ext = { i, p: l }; }
+    } else {
+      if (l < ext.p) ext = { i, p: l };
+      else if ((h - ext.p) / ext.p * 100 >= dev) { piv.push(ext); dir = 1; ext = { i, p: h }; }
+    }
+  }
+  if (ext) piv.push(ext);
+  return piv;
+}
+function zzDev() {
+  if (S.cfg.zz > 0) return S.cfg.zz;
+  const d = S.data, a = atr(d)[d.length - 1]; if (a == null) return 2;
+  return Math.min(12, Math.max(0.15, a / d[d.length - 1].close * 100 * 3.5));
 }
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
@@ -184,6 +223,7 @@ function ensure(key, on, make) {
   if (on && !IS[key]) IS[key] = make();
   if (!on && IS[key]) { const v = IS[key]; (Array.isArray(v) ? v : [v]).forEach(s => { try { chart.removeSeries(s); } catch {} }); delete IS[key]; }
 }
+function dropInd(key) { const v = IS[key]; if (!v) return; (Array.isArray(v) ? v : [v]).forEach(x => { try { chart.removeSeries(x); } catch {} }); delete IS[key]; }
 function syncIndicators() {
   ensure('sma20', S.ind.sma20, () => line('#f5a623'));
   ensure('ema50', S.ind.ema50, () => line('#42a5f5'));
@@ -206,6 +246,14 @@ function syncIndicators() {
     const h = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, p);
     return [h, line('#26c6da', { lineWidth: 1.5 }, p), line('#ff9800', { lineWidth: 1.5 }, p)];
   });
+  ensure('zz', S.ind.zz, () => line('#ffb300', { lineWidth: 2, lastValueVisible: true, title: 'ZigZag' }));
+  ensure('stoch', S.ind.stoch, () => {
+    const p = chart.panes().length, rng = { autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) };
+    const k = line('#42a5f5', Object.assign({ lastValueVisible: true }, rng), p), dl = line('#ff9800', rng, p);
+    k.createPriceLine({ price: S.cfg.slo, color: '#26a69acc', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '' });
+    k.createPriceLine({ price: S.cfg.shi, color: '#ef5350cc', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '' });
+    return [k, dl];
+  });
   const np = chart.panes().length;
   chart.panes().forEach((p, i) => p.setStretchFactor(i === 0 ? (np === 1 ? 1 : np === 2 ? 3 : 3.2) : 1));
   fillIndicators();
@@ -220,6 +268,19 @@ function fillIndicators() {
   if (IS.bb) { const b = bbands(c); IS.bb[0].setData(pts(b.up)); IS.bb[1].setData(pts(b.mid)); IS.bb[2].setData(pts(b.lo)); }
   if (IS.vol) IS.vol.setData(d[d.length - 1].volume > 0 || d[0].volume > 0 ? d.map(volPoint) : []);
   if (IS.rsi) IS.rsi.setData(pts(rsi(c)));
+  if (IS.zz) { const dev = zzDev(); IS.zz.applyOptions({ title: `ZigZag ${dev.toFixed(dev < 1 ? 2 : 1)}%` }); IS.zz.setData(zigzag(d, dev).map(q => ({ time: d[q.i].time, value: q.p }))); }
+  if (IS.stoch) { const st = stoch(d); IS.stoch[0].setData(pts(st.k)); IS.stoch[1].setData(pts(st.d)); }
+  // swing signals: %K leaving the extreme low / high zone
+  const mk = [];
+  if (IS.stoch) {
+    const k = stoch(d).k;
+    for (let i = 1; i < k.length; i++) {
+      if (k[i] == null || k[i - 1] == null) continue;
+      if (k[i - 1] <= S.cfg.slo && k[i] > S.cfg.slo) mk.push({ time: d[i].time, position: 'belowBar', color: UP, shape: 'arrowUp', text: 'Low' });
+      else if (k[i - 1] >= S.cfg.shi && k[i] < S.cfg.shi) mk.push({ time: d[i].time, position: 'aboveBar', color: DOWN, shape: 'arrowDown', text: 'High' });
+    }
+  }
+  markers.setMarkers(mk);
   if (IS.macd) {
     const m = macd(c);
     IS.macd[0].setData(m.hist.map((v, i) => v == null ? null : { time: d[i].time, value: v, color: v >= 0 ? UP + 'bb' : DOWN + 'bb' }).filter(Boolean));
@@ -233,51 +294,98 @@ function scheduleInd() { if (indTimer) return; indTimer = setTimeout(() => { ind
 /* ======================================================================
    Data providers (Binance spot, Bitget market data, Frankfurter/ECB)
    ====================================================================== */
-async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
-async function api(path) {
+const TO = 7000;
+async function getJSON(url) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), TO);
+  try {
+    const r = await fetch(url, { signal: c.signal });
+    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+const anyOf = ps => new Promise((res, rej) => { let n = ps.length, last; ps.forEach(p => p.then(res, e => { last = e; if (--n === 0) rej(last); })); });
+const api = path => anyOf(API.map(b => getJSON(b + path)));       // fastest Binance mirror wins
+const parseK = a => a.map(k => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+const bySec = (a, b) => a.time - b.time;
+const ALL_TFS = TFS.map(t => t[0]);
+const fxCache = new Map();
+
+/* Raw sources. Each returns candles ascending by time. */
+const OKX = 'https://www.okx.com';
+const OKX_B = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
+const BGS_G = { '1m': '1min', '5m': '5min', '15m': '15min', '1h': '1h', '4h': '4h', '1d': '1day', '1w': '1week' };
+const okxSpot = s => { const m = /^(.+?)(USDT|USDC|FDUSD|BTC|ETH|EUR)$/.exec(s); return m ? m[1] + '-' + m[2] : s; };
+const okxSwap = s => s.replace(/USDT$/, '') + '-USDT-SWAP';
+async function okxKlines(id, tf, end, limit) {
+  const j = await getJSON(`${OKX}/api/v5/market/${end ? 'history-candles' : 'candles'}?instId=${id}&bar=${OKX_B[tf]}&limit=${end ? 100 : Math.min(limit, 300)}${end ? `&after=${end * 1000}` : ''}`);
+  if (j.code !== '0') throw new Error(j.msg || 'bad response');
+  return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort(bySec);
+}
+async function okxTicker(id) { const t = (await getJSON(`${OKX}/api/v5/market/ticker?instId=${id}`)).data[0]; return { chg: (+t.last - +t.open24h) / +t.open24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.vol24h }; }
+async function bgKlines(kind, s, tf, end, limit) {
+  const q = kind === 'spot' ? `spot/market/candles?symbol=${s}&granularity=${BGS_G[tf]}` : `mix/market/candles?symbol=${s}&productType=USDT-FUTURES&granularity=${BG_G[tf]}`;
+  const j = await getJSON(`${BG}/api/v2/${q}&limit=${limit}${end ? `&endTime=${end * 1000 - 1}` : ''}`);
+  if (j.code !== '00000') throw new Error(j.msg || 'bad response');
+  return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort(bySec);
+}
+const SRC = {
+  bn:  { klines: async (s, tf, end, limit = 1000) => parseK(await api(`/api/v3/klines?symbol=${s}&interval=${tf}&limit=${limit}${end ? `&endTime=${end * 1000 - 1}` : ''}`)),
+         ticker: async s => { const t = await api(`/api/v3/ticker/24hr?symbol=${s}`); return { chg: +t.priceChangePercent, hi: +t.highPrice, lo: +t.lowPrice, vol: +t.volume }; } },
+  bgs: { klines: (s, tf, end, limit = 1000) => bgKlines('spot', s, tf, end, limit),
+         ticker: async s => { const t = (await getJSON(`${BG}/api/v2/spot/market/tickers?symbol=${s}`)).data[0]; return { chg: (+t.lastPr - +t.open) / +t.open * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; } },
+  okx: { klines: (s, tf, end, limit = 300) => okxKlines(okxSpot(s), tf, end, limit), ticker: s => okxTicker(okxSpot(s)) },
+  bgf: { klines: (s, tf, end, limit = 1000) => bgKlines('fut', s, tf, end, limit),
+         ticker: async s => { const t = (await getJSON(`${BG}/api/v2/mix/market/ticker?symbol=${s}&productType=USDT-FUTURES`)).data[0]; return { chg: +t.change24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; } },
+  okxs: { klines: (s, tf, end, limit = 300) => okxKlines(okxSwap(s), tf, end, limit), ticker: s => okxTicker(okxSwap(s)) },
+};
+let bnDownUntil = 0;
+// try the sources in order; remember which one served the data so loading older candles / live updates stay consistent
+async function multiKlines(m, order, tf, endSec, limit) {
+  if (endSec) order = [m.src || order[0]];
   let err;
-  for (const base of API) {
-    try { const r = await fetch(base + path); if (r.ok) return await r.json(); err = new Error('HTTP ' + r.status); if (r.status === 400) throw err; }
-    catch (e) { err = e; if (String(e.message).includes('400')) break; }
+  for (const k of order) {
+    if (k === 'bn' && !endSec && Date.now() < bnDownUntil && order.length > 1) continue;
+    try {
+      const r = await SRC[k].klines(m.s, tf, endSec, limit);
+      if (r.length || endSec) { if (!endSec) m.src = k; return r; }
+      err = new Error('no data');
+    } catch (e) { err = e; if (k === 'bn' && e.status !== 400) bnDownUntil = Date.now() + 120000; }
   }
   throw err;
 }
-const parseK = a => a.map(k => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
-const ALL_TFS = TFS.map(t => t[0]);
-const fxCache = new Map();
+function pollLive(m, tf, cb, ms = 3500, until = () => false) {
+  let dead = false, timer = 0;
+  const tick = async () => { try { if (!until()) (await SRC[m.src].klines(m.s, tf, 0, 3)).forEach(cb); } catch {} if (!dead) timer = setTimeout(tick, ms); };
+  timer = setTimeout(tick, ms / 2);
+  return () => { dead = true; clearTimeout(timer); };
+}
 
 const PROV = {
   bn: {
     tfs: ALL_TFS,
-    async klines(m, tf, endSec) { return parseK(await api(`/api/v3/klines?symbol=${m.s}&interval=${tf}&limit=1000${endSec ? `&endTime=${endSec * 1000 - 1}` : ''}`)); },
+    klines: (m, tf, endSec, limit = 1000) => multiKlines(m, ['bn', 'bgs', 'okx'], tf, endSec, limit),
     live(m, tf, cb) {
-      let ws, dead = false, retry = 0, timer = 0;
+      if (m.src !== 'bn') return pollLive(m, tf, cb);
+      let ws, dead = false, retry = 0, timer = 0, got = false, stopPoll = null;
+      const startPoll = () => { if (!stopPoll && !dead) stopPoll = pollLive(m, tf, cb, 4000, () => got); };
       const open = () => {
         ws = new WebSocket(WSBASE + m.s.toLowerCase() + '@kline_' + tf);
         ws.onopen = () => { retry = 0; };
-        ws.onmessage = ev => { let j; try { j = JSON.parse(ev.data); } catch { return; } const k = j.k; if (k) cb({ time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }); };
-        ws.onclose = () => { if (!dead) timer = setTimeout(open, Math.min(15000, 1500 * ++retry)); };
+        ws.onmessage = ev => { let j; try { j = JSON.parse(ev.data); } catch { return; } const k = j.k; if (k) { got = true; cb({ time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }); } };
+        ws.onclose = () => { if (dead) return; if (++retry >= 2) startPoll(); timer = setTimeout(open, Math.min(15000, 1500 * retry)); };
         ws.onerror = () => { try { ws.close(); } catch {} };
       };
-      open();
-      return () => { dead = true; clearTimeout(timer); try { ws.close(); } catch {} };
+      try { open(); } catch { startPoll(); }
+      const guard = setTimeout(() => { if (!got) startPoll(); }, 8000);   // websocket blocked / silent -> fall back to polling
+      return () => { dead = true; clearTimeout(timer); clearTimeout(guard); if (stopPoll) stopPoll(); try { ws.close(); } catch {} };
     },
-    async ticker(m) { const t = await api(`/api/v3/ticker/24hr?symbol=${m.s}`); return { chg: +t.priceChangePercent, hi: +t.highPrice, lo: +t.lowPrice, vol: +t.volume }; },
+    ticker: m => SRC[m.src || 'bn'].ticker(m.s),
   },
   bg: {
     tfs: ALL_TFS,
-    async klines(m, tf, endSec, limit = 1000) {
-      const j = await getJSON(`${BG}/api/v2/mix/market/candles?symbol=${m.s}&productType=USDT-FUTURES&granularity=${BG_G[tf]}&limit=${limit}${endSec ? `&endTime=${endSec * 1000 - 1}` : ''}`);
-      if (j.code !== '00000') throw new Error(j.msg || 'bad response');
-      return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
-    },
-    live(m, tf, cb) {
-      let dead = false, timer = 0;
-      const tick = async () => { try { (await PROV.bg.klines(m, tf, 0, 3)).forEach(cb); } catch {} if (!dead) timer = setTimeout(tick, 3000); };
-      timer = setTimeout(tick, 3000);
-      return () => { dead = true; clearTimeout(timer); };
-    },
-    async ticker(m) { const j = await getJSON(`${BG}/api/v2/mix/market/ticker?symbol=${m.s}&productType=USDT-FUTURES`); const t = j.data[0]; return { chg: +t.change24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; },
+    klines: (m, tf, endSec, limit = 1000) => multiKlines(m, ['bgf', 'okxs'], tf, endSec, limit),
+    live: (m, tf, cb) => pollLive(m, tf, cb),
+    ticker: m => SRC[m.src || 'bgf'].ticker(m.s),
   },
   fx: {
     tfs: ['1d', '1w'],
@@ -309,7 +417,7 @@ let loadTok = 0, loadingMore = false, noMore = false, stopLive = null;
 
 async function load(first = false) {
   const tok = ++loadTok; stopFeed(); noMore = false;
-  showLoading(true); syncTfButtons();
+  showLoading(true); syncTfButtons(); showErr(null);
   try {
     const data = await PROV[S.m.p].klines(S.m, S.tf);
     if (tok !== loadTok) return;
@@ -333,7 +441,7 @@ async function load(first = false) {
     if (!first && S.prevM) {
       toast(`No data for "${S.m.id}". Try a symbol from the list.`);
       S.m = S.prevM; S.symbol = S.m.id; S.prevM = null; $('#symbol').value = S.symbol; if (S.m.p === 'fx' && S.tf !== '1w') S.tf = '1d'; load(true);
-    } else toast('Could not load data. Check your connection.');
+    } else { S.data = []; candle.setData([]); Object.values(IS).flat().forEach(x => x.setData([])); markers.setMarkers([]); showErr(S.m.p); }
   } finally { if (tok === loadTok) showLoading(false); }
 }
 function fitView() {
@@ -341,6 +449,13 @@ function fitView() {
   ts.applyOptions({ barSpacing: Math.max(3, w / (bars + 8)) });
   ts.scrollToRealTime();
   chart.priceScale('right').applyOptions({ autoScale: true });
+}
+function showErr(kind) {
+  const el = $('#err'); if (!el) return;
+  if (!kind) { el.hidden = true; return; }
+  const who = kind === 'bn' ? 'Binance, Bitget and OKX' : kind === 'fx' ? 'The ECB rates service (Frankfurter)' : 'Bitget and OKX';
+  $('#err-msg').textContent = `${who} did not respond. Your network, firewall, ad-blocker or region may be blocking the data source. Try again, switch network / turn VPN on or off, or pick another market.`;
+  el.hidden = false;
 }
 function showLoading(on) { chartEl.style.opacity = on ? .55 : 1; }
 function syncTfButtons() {
@@ -383,14 +498,16 @@ function onBar(bar) {
 let tickerT = 0, t24 = null;
 async function loadTicker() {
   clearTimeout(tickerT); const tok = loadTok;
-  try { const t = await PROV[S.m.p].ticker(S.m); if (tok !== loadTok) return; t24 = t; renderTicker(); } catch {}
+  try { const t = await PROV[S.m.p].ticker(S.m); if (tok !== loadTok) return; t24 = t; } catch { if (tok !== loadTok) return; t24 = null; }
+  renderTicker();
   tickerT = setTimeout(loadTicker, 30000);
 }
 function renderTicker() {
   const d = S.data, last = d.length ? d[d.length - 1].close : null; if (last == null) return;
   let t = t24, ch = null, tip = '';
   if (S.m.p === 'fx') { const prev = d.length > 1 ? d[d.length - 2].close : last; ch = (last - prev) / prev * 100; tip = 'Change vs previous ECB reference rate'; }
-  else if (t) { ch = t.chg; tip = `24h high ${fmtP(t.hi)} · low ${fmtP(t.lo)} · volume ${fmtVol(t.vol)}`; }
+  else if (t && !isNaN(t.chg)) { ch = t.chg; tip = `24h high ${fmtP(t.hi)} · low ${fmtP(t.lo)} · volume ${fmtVol(t.vol)}`; }
+  else { const ref = d[Math.max(0, d.length - 1 - Math.round(86400 / iv()))]; ch = (last - ref.close) / ref.close * 100; tip = 'Change over the last 24h'; }
   const el = $('#tk-chg'), pe = $('#tk-price');
   pe.textContent = fmtP(last);
   if (ch == null || isNaN(ch)) { el.textContent = ''; pe.className = 'tk-price'; return; }
@@ -497,7 +614,8 @@ function toPt(x, y, useSnap) {
 }
 
 /* --- rendering --- */
-function render() {
+function render() { try { renderInner(); } catch (e) { console.warn('draw error', e); ctx.restore(); } }
+function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
@@ -812,7 +930,21 @@ function buildHeader() {
   menu.querySelectorAll('input[data-ind]').forEach(i => { i.checked = !!S.ind[i.dataset.ind]; });
   btn.addEventListener('click', e => { e.stopPropagation(); menu.hidden = !menu.hidden; const r = btn.getBoundingClientRect(); menu.style.top = r.bottom + 6 + 'px'; menu.style.right = Math.max(8, innerWidth - r.right) + 'px'; btn.setAttribute('aria-expanded', String(!menu.hidden)); });
   menu.addEventListener('click', e => e.stopPropagation());
-  menu.addEventListener('change', e => { const k = e.target.dataset.ind; if (!k) return; S.ind[k] = e.target.checked; store.set('ind', S.ind); syncIndicators(); });
+  menu.addEventListener('change', e => {
+    const t = e.target, k = t.dataset.ind;
+    if (k) { S.ind[k] = t.checked; store.set('ind', S.ind); syncIndicators(); return; }
+    if (t.dataset.cfg) {
+      let v = parseFloat(t.value);
+      if (t.dataset.cfg === 'zz') v = isNaN(v) || v <= 0 ? 0 : Math.min(50, v);
+      else if (t.dataset.cfg === 'slo') v = isNaN(v) ? 2 : Math.max(0, Math.min(49, v));
+      else v = isNaN(v) ? 98 : Math.max(51, Math.min(100, v));
+      S.cfg[t.dataset.cfg] = v; t.value = v || ''; store.set('cfg', S.cfg);
+      if (t.dataset.cfg !== 'zz' && IS.stoch) { dropInd('stoch'); }
+      syncIndicators();
+    }
+  });
+  menu.querySelectorAll('input[data-cfg]').forEach(i => { const v = S.cfg[i.dataset.cfg]; i.value = v || ''; });
+  $('#err-retry').addEventListener('click', () => load(true));
   document.addEventListener('click', () => { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); });
 
   $('#btn-theme').addEventListener('click', () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; store.set('theme', S.theme); applyTheme(); });
@@ -911,6 +1043,8 @@ function analyze() {
   const h = M.hist[n], hp = M.hist[n - 1]; let crossed = false; for (let k = 0; k < 5; k++) if (M.hist[n - k] != null && M.hist[n - k - 1] != null && Math.sign(M.hist[n - k]) !== Math.sign(M.hist[n - k - 1])) crossed = true;
   add('MACD histogram', `${h >= 0 ? 'Positive' : 'Negative'}, ${Math.abs(h) > Math.abs(hp) ? 'strengthening' : 'weakening'}${crossed ? ' · recent cross' : ''}`, h >= 0 ? 1 : -1);
 
+  const ST = stoch(d), sk = ST.k[n], sdv = ST.d[n];
+  if (sk != null) add('Stochastic (14,3,3)', `%K ${sk.toFixed(1)} · %D ${sdv.toFixed(1)}${sk <= S.cfg.slo ? ` · swing-low zone (≤${S.cfg.slo})` : sk >= S.cfg.shi ? ` · swing-high zone (≥${S.cfg.shi})` : sk > sdv ? ' · %K above %D' : ' · %K below %D'}`, 0, false);
   const pb = (price - B.lo[n]) / (B.up[n] - B.lo[n]);
   const bw = B.up.map((u, i) => u == null ? null : (u - B.lo[i]) / B.mid[i]).filter(x => x != null).slice(-120);
   const bwNow = bw[bw.length - 1], rank = bw.filter(x => x <= bwNow).length / bw.length;
