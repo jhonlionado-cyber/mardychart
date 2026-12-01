@@ -5,7 +5,7 @@ Pure static site (HTML/CSS/JS), so it hosts for free on Render.
 
 - **Markets:** crypto (Binance, live WebSocket; any Binance symbol works), gold / silver / platinum / palladium / copper, EUR/USD, GBP/USD, S&P 500, Nasdaq 100, DXY and a few stocks (Bitget public market data, polled every 3s), plus **any forex cross of 30 ECB currencies** as daily candles (Frankfurter API). Searchable symbol picker.
 - **Drawing tools:** trend line, ray, horizontal/vertical line, rectangle, Fibonacci retracement, brush, text, measure. Magnet snap, undo, move/resize, color/width. Drawings are saved per symbol in the browser.
-- **Indicators:** SMA, EMA 50/200, Bollinger Bands, Volume, RSI, MACD, Stochastic (14,3,3) with adjustable swing-low/high levels (default 2 / 98) and arrow signals, ZigZag (auto or fixed deviation %).
+- **Indicators:** SMA, EMA 50/200, Bollinger Bands, Volume, RSI, MACD, Stochastic (14,3,3) with adjustable swing-low/high levels (default 2 / 98) and arrow signals, ZigZag (auto or fixed deviation %), and **Gold 5m Scalp Signals** (EMA-pullback BUY/SELL entries with ATR take-profit / stop-loss lines, WIN/LOSS labels, running win-rate / expectancy / profit-factor and per-session stats; every input adjustable).
 - **Analyze:** trend / momentum / volatility signals, support and resistance levels, one-click auto levels and auto Fibonacci.
 - Dark/light theme, mobile friendly, save chart as PNG.
 

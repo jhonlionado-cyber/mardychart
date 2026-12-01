@@ -134,3 +134,17 @@ footer.credit a{color:inherit}
 .menu .cfg input{width:62px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 6px;outline:none}
 .menu .cfg input:focus{border-color:var(--accent)}
 .menu{max-height:calc(100vh - 70px);overflow-y:auto}
+
+.sc-box{position:absolute;z-index:7;pointer-events:none;background:rgba(0,0,0,.62);color:#fff;border-radius:6px;padding:6px 9px;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+.sc-box[hidden]{display:none}
+#sc-stats{right:74px;top:60px}
+#sc-sess{left:10px;top:60px}
+.sc-box table{border-collapse:collapse}.sc-box td{padding:1px 0}.sc-box td:first-child{padding-right:14px}.sc-box td:last-child{text-align:right;font-weight:600}
+.sc-box .up{color:#7CFC00}.sc-box .down{color:#ff6b6b}
+.menu details.sc-cfg{padding:0 8px 6px 30px;color:var(--muted);font-size:12.5px}
+.menu details.sc-cfg summary{cursor:pointer;padding:2px 0}
+#sc-grid{display:grid;grid-template-columns:1fr 70px;gap:5px 8px;align-items:center;margin-top:6px}
+#sc-grid label{display:contents}
+#sc-grid input[type=number]{width:70px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 6px;outline:none}
+#sc-grid label.chk{display:flex;gap:6px;grid-column:1/-1;align-items:center}
+@media (max-width:760px){.sc-box{font-size:10.5px;padding:4px 6px}#sc-stats{right:62px}#sc-sess{display:none}}

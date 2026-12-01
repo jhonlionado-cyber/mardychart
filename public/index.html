@@ -7,7 +7,7 @@
 <meta name="description" content="Free live charts for crypto, gold, silver, forex, indices and stocks. Draw trend lines, Fibonacci and rectangles, add indicators and get an instant technical analysis summary. No sign-up.">
 <meta name="theme-color" content="#0e1117">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232962ff'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <header id="top">
@@ -42,6 +42,9 @@
       <label><input type="checkbox" data-ind="stoch"> <i style="background:#42a5f5"></i> Stochastic (14, 3, 3)</label>
       <div class="cfg">Swing low <input type="number" data-cfg="slo" min="0" max="49" step="1"> high <input type="number" data-cfg="shi" min="51" max="100" step="1"></div>
       <hr>
+      <label><input type="checkbox" data-ind="scalp"> <i style="background:#ffa500"></i> Gold 5m Scalp Signals</label>
+      <details class="sc-cfg"><summary>Scalp settings</summary><div id="sc-grid"></div></details>
+      <hr>
       <label><input type="checkbox" data-ind="zz"> <i style="background:#ffb300"></i> ZigZag</label>
       <div class="cfg">Deviation % <input type="number" data-cfg="zz" min="0" max="50" step="0.5" placeholder="auto"></div>
     </div>
@@ -65,6 +68,8 @@
     <div id="wrap">
       <div id="chart"></div>
       <canvas id="overlay"></canvas>
+      <div id="sc-stats" class="sc-box" hidden></div>
+      <div id="sc-sess" class="sc-box" hidden></div>
       <div id="err" hidden><div class="err-box"><b>Couldn’t load market data</b><p id="err-msg"></p><button id="err-retry" class="btn primary">Try again</button></div></div>
     </div>
     <div id="toast" role="status"></div>
@@ -92,7 +97,7 @@ window.addEventListener('error', function (e) {
 });
 </script>
 <script src="vendor/lightweight-charts.js?v=5.0.8"></script>
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 <noscript><p style="padding:20px">Mardychart needs JavaScript enabled.</p></noscript>
 </body>
 </html>

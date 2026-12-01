@@ -62,8 +62,9 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false }, store.get('ind', {})),
-  cfg: Object.assign({ slo: 2, shi: 98, zz: 0 }, store.get('cfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false }, store.get('ind', {})),
+  cfg: Object.assign({ slo: 2, shi: 98, zz: 0 }, store.get('cfg', {})),
+  scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
   tool: 'cursor',
   drawings: [],
   selected: null,
@@ -175,6 +176,70 @@ function zzDev() {
   const d = S.data, a = atr(d)[d.length - 1]; if (a == null) return 2;
   return Math.min(12, Math.max(0.15, a / d[d.length - 1].close * 100 * 3.5));
 }
+function rma(v, n) {
+  const o = Array(v.length).fill(null), f = v.findIndex(x => x != null);
+  if (f < 0 || v.length - f < n) return o;
+  let s = 0; for (let i = f; i < f + n; i++) s += v[i];
+  let r = s / n; o[f + n - 1] = r;
+  for (let i = f + n; i < v.length; i++) { r = (r * (n - 1) + v[i]) / n; o[i] = r; }
+  return o;
+}
+function adxCalc(d, n) {   // ta.dmi(n, n) -> ADX
+  const tr = [null], pdm = [null], mdm = [null];
+  for (let i = 1; i < d.length; i++) {
+    const up = d[i].high - d[i - 1].high, dn = d[i - 1].low - d[i].low;
+    pdm.push(up > dn && up > 0 ? up : 0); mdm.push(dn > up && dn > 0 ? dn : 0);
+    tr.push(Math.max(d[i].high - d[i].low, Math.abs(d[i].high - d[i - 1].close), Math.abs(d[i].low - d[i - 1].close)));
+  }
+  const T = rma(tr, n), P = rma(pdm, n), M = rma(mdm, n);
+  const dx = T.map((t, i) => { if (t == null || !t) return null; const p = 100 * P[i] / t, m = 100 * M[i] / t; return p + m === 0 ? 0 : Math.abs(p - m) / (p + m) * 100; });
+  return rma(dx, n);
+}
+// "Gold 5m Scalp Signals": pullback-to-EMA entries in the trend direction, ATR based TP/SL, running win/loss stats
+function computeScalp(d, c) {
+  const n = d.length, cl = d.map(b => b.close);
+  const eF = ema(cl, c.ef), eS = ema(cl, c.es), A = atr(d, c.atr), R = rsi(cl, c.rsi), X = adxCalc(d, c.adx);
+  const end = S.m.p === 'fx' ? n : n - 1;           // ignore the candle that is still forming
+  const trades = [], st = Array(12).fill(0), hrs = i => new Date(d[i].time * 1000).getUTCHours();
+  let cur = null, last = -1e9, wins = 0, losses = 0, sumWin = 0, sumLoss = 0;
+  for (let i = 1; i < end; i++) {
+    const b = d[i];
+    if (cur) {                                        // resolve the open trade first (stop is checked before target)
+      let hit = null;
+      if (cur.dir === 1) { if (b.low <= cur.sl) hit = 'loss'; else if (b.high >= cur.tp) hit = 'win'; }
+      else { if (b.high >= cur.sl) hit = 'loss'; else if (b.low <= cur.tp) hit = 'win'; }
+      if (hit) {
+        const h = hrs(i), si = h < 7 ? 0 : h < 13 ? 1 : h < 21 ? 2 : 3;
+        cur.res = hit; cur.ri = i;
+        if (hit === 'win') { wins++; st[cur.dir === 1 ? 0 : 2]++; st[4 + si]++; sumWin += Math.abs(cur.tp - cur.entry) - c.spread; }
+        else { losses++; st[cur.dir === 1 ? 1 : 3]++; st[8 + si]++; sumLoss += Math.abs(cur.sl - cur.entry) + c.spread; }
+        cur = null;
+      }
+    }
+    if (cur || eF[i] == null || eS[i] == null || eF[i - 1] == null || A[i] == null || R[i] == null || X[i] == null) continue;
+    if (i - last < c.cool) continue;
+    const up = eF[i] > eS[i] && b.close > eS[i] && c.longs, dn = eF[i] < eS[i] && b.close < eS[i] && c.shorts, strong = X[i] > c.adxMin;
+    const pullL = d[i - 1].low <= eF[i - 1] && b.close > eF[i] && b.close > b.open;
+    const pullS = d[i - 1].high >= eF[i - 1] && b.close < eF[i] && b.close < b.open;
+    const longRaw = up && strong && pullL && R[i] > 50 && R[i] < 70, shortRaw = dn && strong && pullS && R[i] < 50 && R[i] > 30;
+    if (!longRaw && !shortRaw) continue;
+    const dir = longRaw ? 1 : -1;
+    cur = { i, dir, entry: b.close, sl: b.close - dir * c.sl * A[i], tp: b.close + dir * c.tp * A[i], res: null, ri: null };
+    trades.push(cur); last = i;
+  }
+  // what to draw: only the most recent N signals
+  const shown = trades.slice(-c.showLast), markers = [], lines = [];
+  for (const t of shown) {
+    const long = t.dir === 1, t1 = d[t.i].time, t2 = l2t(t.i + c.lineBars);
+    markers.push({ time: t1, position: long ? 'belowBar' : 'aboveBar', color: long ? UP : DOWN, shape: long ? 'arrowUp' : 'arrowDown', text: (long ? 'BUY ' : 'SELL ') + fmtP(t.entry) });
+    lines.push({ t1, t2, p: t.entry, col: '#9aa5b4', dash: true }, { t1, t2, p: t.tp, col: UP, text: 'TP ' + fmtP(t.tp), tag: UP }, { t1, t2, p: t.sl, col: DOWN, text: 'SL ' + fmtP(t.sl), tag: DOWN });
+    if (t.res) markers.push({ time: d[t.ri].time, position: long ? 'aboveBar' : 'belowBar', color: t.res === 'win' ? '#7CFC00' : '#b03030', shape: 'circle', text: t.res === 'win' ? 'WIN ✓' : 'LOSS ✗' });
+  }
+  const total = wins + losses;
+  return { eF, eS, trades, markers, lines, st, wins, losses, sumWin, sumLoss, total,
+    wr: total ? 100 * wins / total : null, avgWin: wins ? sumWin / wins : null, avgLoss: losses ? sumLoss / losses : null,
+    expect: total ? (sumWin - sumLoss) / total : null, pf: sumLoss > 0 ? sumWin / sumLoss : null };
+}
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
   for (let i = 0; i < c.length; i++) {
@@ -223,6 +288,7 @@ function ensure(key, on, make) {
   if (on && !IS[key]) IS[key] = make();
   if (!on && IS[key]) { const v = IS[key]; (Array.isArray(v) ? v : [v]).forEach(s => { try { chart.removeSeries(s); } catch {} }); delete IS[key]; }
 }
+const st1 = f => f[3] === 1;
 function dropInd(key) { const v = IS[key]; if (!v) return; (Array.isArray(v) ? v : [v]).forEach(x => { try { chart.removeSeries(x); } catch {} }); delete IS[key]; }
 function syncIndicators() {
   ensure('sma20', S.ind.sma20, () => line('#f5a623'));
@@ -246,6 +312,7 @@ function syncIndicators() {
     const h = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, p);
     return [h, line('#26c6da', { lineWidth: 1.5 }, p), line('#ff9800', { lineWidth: 1.5 }, p)];
   });
+  ensure('scalp', S.ind.scalp, () => [line('#ffa500', { lineWidth: 1.5 }), line('#2962ff', { lineWidth: 1.5 })]);
   ensure('zz', S.ind.zz, () => line('#ffb300', { lineWidth: 2, lastValueVisible: true, title: 'ZigZag' }));
   ensure('stoch', S.ind.stoch, () => {
     const p = chart.panes().length, rng = { autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) };
@@ -280,7 +347,13 @@ function fillIndicators() {
       else if (k[i - 1] >= S.cfg.shi && k[i] < S.cfg.shi) mk.push({ time: d[i].time, position: 'aboveBar', color: DOWN, shape: 'arrowDown', text: 'High' });
     }
   }
-  markers.setMarkers(mk);
+  if (IS.scalp) {
+    const sc = S.sc = computeScalp(d, S.scfg);
+    IS.scalp[0].setData(pts(sc.eF)); IS.scalp[1].setData(pts(sc.eS));
+    mk.push(...sc.markers); renderScalpUI(sc); notifyScalp(sc);
+  } else { S.sc = null; hideScalpUI(); }
+  mk.sort((a, b) => a.time - b.time);
+  markers.setMarkers(mk); dirty = true;
   if (IS.macd) {
     const m = macd(c);
     IS.macd[0].setData(m.hist.map((v, i) => v == null ? null : { time: d[i].time, value: v, color: v >= 0 ? UP + 'bb' : DOWN + 'bb' }).filter(Boolean));
@@ -457,7 +530,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    loadDrawings(); updateLegend(); dirty = true;
+    S.scSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker();
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -595,7 +668,7 @@ function sizeCheck(force) {
   if (force || w !== cw || h !== ch || r !== dpr) {
     cw = w; ch = h; dpr = r;
     canvas.width = Math.max(1, Math.round(cw * dpr)); canvas.height = Math.max(1, Math.round(ch * dpr));
-    canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px';
+    canvas.style.width = cw + 'px'; canvas.style.height = ch + 'px'; placeScalpUI();
     dirty = true;
   }
 }
@@ -647,6 +720,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
+  drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -857,7 +931,7 @@ wrap.addEventListener('dblclick', e => {
 });
 
 window.addEventListener('keydown', e => {
-  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.id === 'symbol') return;
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   if (e.key === 'Escape') { if (creating) cancelCreate(); setTool('cursor'); select(null); }
   else if ((e.key === 'Delete' || e.key === 'Backspace') && S.selected) { e.preventDefault(); delSelected(); }
   else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
@@ -944,6 +1018,46 @@ function syncStyleUI() {
 function applyLog() { chart.priceScale('right').applyOptions({ mode: S.log ? 1 : 0 }); dirty = true; }
 
 /* ======================================================================
+   Scalp signals: stats tables, on-chart TP/SL lines, notifications
+   ====================================================================== */
+function drawScalpLines() {
+  const L = S.sc && S.sc.lines; if (!L || !IS.scalp) return;
+  ctx.save(); ctx.lineWidth = 1.5;
+  for (const l of L) {
+    const x1 = t2x(l.t1), x2 = t2x(l.t2), y = p2y(l.p); if (x1 == null || x2 == null || y == null) continue;
+    ctx.strokeStyle = l.col; ctx.setLineDash(l.dash ? [5, 4] : []);
+    ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+    if (l.text) { ctx.setLineDash([]); tag(l.text, x2 + 3, y, l.tag); }
+  }
+  ctx.restore();
+}
+const f2 = v => v == null ? '-' : v.toFixed(2);
+function renderScalpUI(sc) {
+  const a = $('#sc-stats'), b = $('#sc-sess'), g = i => sc.st[i];
+  const ec = sc.expect == null ? '' : sc.expect >= 0 ? 'up' : 'down';
+  a.innerHTML = `<table>
+    <tr><td>Wins / Losses</td><td>${sc.wins} / ${sc.losses}</td></tr>
+    <tr><td>Win rate</td><td>${sc.wr == null ? '-' : sc.wr.toFixed(1) + '%'}</td></tr>
+    <tr><td>Avg win (pts)</td><td class="up">${sc.avgWin == null ? '-' : '+' + f2(sc.avgWin)}</td></tr>
+    <tr><td>Avg loss (pts)</td><td class="down">${sc.avgLoss == null ? '-' : '-' + f2(sc.avgLoss)}</td></tr>
+    <tr><td>Expectancy/trade</td><td class="${ec}">${sc.expect == null ? '-' : f2(sc.expect) + ' pts'}</td></tr>
+    <tr><td>Profit factor</td><td class="${ec}">${f2(sc.pf)}</td></tr>
+    <tr><td>TP/SL ratio</td><td>${+(S.scfg.tp / S.scfg.sl).toFixed(2)} : 1</td></tr></table>`;
+  b.innerHTML = `Long W/L ${g(0)}/${g(1)}<br>Short W/L ${g(2)}/${g(3)}<br>Asia 00-07 ${g(4)}/${g(8)}<br>London 07-13 ${g(5)}/${g(9)}<br>NY 13-21 ${g(6)}/${g(10)}<br>Late 21-24 ${g(7)}/${g(11)}`;
+  a.hidden = b.hidden = false; placeScalpUI();
+}
+function hideScalpUI() { $('#sc-stats').hidden = $('#sc-sess').hidden = true; }
+function placeScalpUI() { for (const el of [$('#sc-stats'), $('#sc-sess')]) if (!el.hidden) el.style.top = Math.max(40, ch - el.offsetHeight - 8) + 'px'; }
+function notifyScalp(sc) {                       // toast when a fresh signal appears on the newest closed candle
+  const t = sc.trades[sc.trades.length - 1], key = t && t.i === S.data.length - (S.m.p === 'fx' ? 1 : 2) ? S.symbol + S.tf + S.data[t.i].time : null;
+  if (S.scSeen === undefined) { S.scSeen = key; return; }
+  if (key && key !== S.scSeen) { S.scSeen = key; toast(`${t.dir === 1 ? 'BUY' : 'SELL'} signal ${S.symbol} ${S.tf} @ ${fmtP(t.entry)} · TP ${fmtP(t.tp)} · SL ${fmtP(t.sl)}`); }
+}
+const SC_FIELDS = [['ef', 'Fast EMA', 2, 1], ['es', 'Slow EMA', 5, 1], ['atr', 'ATR length', 1, 1], ['sl', 'Stop loss (×ATR)', 0.1, 0.1], ['tp', 'Take profit (×ATR)', 0.1, 0.1],
+  ['adx', 'ADX length', 1, 1], ['adxMin', 'Min ADX', 0, 1], ['rsi', 'RSI length', 2, 1], ['cool', 'Min bars between signals', 1, 1],
+  ['lineBars', 'Bars to draw lines', 3, 1], ['showLast', 'Show last N signals', 1, 1], ['spread', 'Spread cost (points)', 0, 0.1]];
+
+/* ======================================================================
    Header UI
    ====================================================================== */
 function buildHeader() {
@@ -970,6 +1084,14 @@ function buildHeader() {
       if (t.dataset.cfg !== 'zz' && IS.stoch) { dropInd('stoch'); }
       syncIndicators();
     }
+  });
+  $('#sc-grid').innerHTML = SC_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sc="${k}" min="${mn}" step="${st}" value="${S.scfg[k]}"></label>`).join('') +
+    `<label class="chk"><input type="checkbox" data-sc="longs"${S.scfg.longs ? ' checked' : ''}> Allow longs</label><label class="chk"><input type="checkbox" data-sc="shorts"${S.scfg.shorts ? ' checked' : ''}> Allow shorts</label>`;
+  $('#sc-grid').addEventListener('change', e => {
+    const t = e.target, k = t.dataset.sc; if (!k) return;
+    if (t.type === 'checkbox') S.scfg[k] = t.checked;
+    else { const f = SC_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'showLast') v = Math.min(50, Math.round(v)); if (st1(f)) v = Math.round(v); S.scfg[k] = v; t.value = v; }
+    store.set('scfg', S.scfg); fillIndicators();
   });
   menu.querySelectorAll('input[data-cfg]').forEach(i => { const v = S.cfg[i.dataset.cfg]; i.value = v || ''; });
   $('#err-retry').addEventListener('click', () => load(true));
