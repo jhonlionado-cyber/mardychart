@@ -693,7 +693,13 @@ function l2t(l) {
   if (l >= n - 1) return d[n - 1].time + (l - (n - 1)) * iv();
   const i = Math.floor(l); return d[i].time + (l - i) * (d[i + 1].time - d[i].time);
 }
-const t2x = t => { const l = t2l(t); return l == null ? null : ts.logicalToCoordinate(l); };
+// logicalToCoordinate only understands whole bar indexes (fractions return 0), so interpolate between neighbouring bars
+const t2x = t => {
+  const l = t2l(t); if (l == null) return null;
+  const i = Math.floor(l), f = l - i, a = ts.logicalToCoordinate(i); if (a == null) return null;
+  if (f < 1e-6) return a;
+  const b = ts.logicalToCoordinate(i + 1); return b == null ? a : a + f * (b - a);
+};
 const x2t = x => { const l = ts.coordinateToLogical(x); return l == null ? null : l2t(l); };
 const p2y = p => candle.priceToCoordinate(p);
 const y2p = y => candle.coordinateToPrice(y);
@@ -758,7 +764,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawScalpLines();
+  drawNewsLines(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1058,6 +1064,17 @@ function applyLog() { chart.priceScale('right').applyOptions({ mode: S.log ? 1 :
 /* ======================================================================
    Scalp signals: stats tables, on-chart TP/SL lines, notifications
    ====================================================================== */
+function drawNewsLines() {   // upcoming / recent high-impact news (see news.js), times in Cambodia
+  const L = window.MCNews && window.MCNews.lines(); if (!L || !L.length) return;
+  ctx.save(); ctx.lineWidth = 1.2;
+  for (const l of L) {
+    const x = t2x(l.t); if (x == null || x < 0 || x > cw) continue;
+    const col = l.hot ? '#ff9800' : '#b07a3a';
+    ctx.strokeStyle = col; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ch); ctx.stroke(); ctx.setLineDash([]);
+    tag((l.hot ? '🔥 ' : '') + l.text, x > cw - 150 ? x - 3 : x + 3, 12, col, x > cw - 150 ? 'right' : 'left');
+  }
+  ctx.restore();
+}
 function drawScalpLines() {
   const L = S.sc && S.sc.lines; if (!L || !IS.scalp) return;
   ctx.save(); ctx.lineWidth = 1.5;
@@ -1305,6 +1322,7 @@ if (!EMBED) $('#wrap').insertAdjacentHTML('afterend', '<footer class="credit">Da
 new ResizeObserver(() => sizeCheck(true)).observe(wrap);
 load(true).then(() => { if (!store.get('seen', false)) { store.set('seen', true); setTimeout(() => toast('Pick a tool on the left and click on the chart to draw'), 800); } });
 requestAnimationFrame(frame);
+window.addEventListener('mcnews', () => { dirty = true; });
 // drawings stay in sync between screens (and tabs) that show the same symbol
 window.addEventListener('storage', e => {
   if (e.key === 'mc.' + dkey() && e.newValue != null) { try { S.drawings = JSON.parse(e.newValue); S.selected = null; dirty = true; } catch {} }
@@ -1316,5 +1334,5 @@ if (EMBED) window.addEventListener('message', e => {
 });
 const lyEl = $('#layouts');
 if (lyEl && window.mountLayouts) window.mountLayouts(lyEl, 1, n => { location.href = n === 1 ? 'index.html' : `multi.html?n=${n}&s=${encodeURIComponent(S.symbol)}`; });
-window.__mc = { S, chart, candle };   // handy for debugging
+window.__mc = { S, chart, candle, t2x, getCw: () => cw, getCh: () => ch };   // handy for debugging
 })();

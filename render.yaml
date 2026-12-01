@@ -19,6 +19,9 @@ services:
       - type: rewrite
         source: /x/frankfurter/*
         destination: https://api.frankfurter.dev/*
+      - type: rewrite
+        source: /x/news/*
+        destination: https://nfs.faireconomy.media/*
     headers:
       - path: /*
         name: X-Content-Type-Options
