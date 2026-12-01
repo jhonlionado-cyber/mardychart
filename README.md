@@ -1,9 +1,9 @@
-# ChartLite
+# Mardychart
 
-Free, no-sign-up crypto charting site with drawing tools and a one-click technical analysis summary.
+Free, no-sign-up charting site for crypto, gold, silver, forex, indices and stocks, with drawing tools and a one-click technical analysis summary.
 Pure static site (HTML/CSS/JS), so it hosts for free on Render.
 
-- **Live data:** Binance public market-data API (REST + WebSocket), 30 popular pairs or type any Binance symbol.
+- **Markets:** crypto (Binance, live WebSocket; any Binance symbol works), gold / silver / platinum / palladium / copper, EUR/USD, GBP/USD, S&P 500, Nasdaq 100, DXY and a few stocks (Bitget public market data, polled every 3s), plus **any forex cross of 30 ECB currencies** as daily candles (Frankfurter API). Searchable symbol picker.
 - **Drawing tools:** trend line, ray, horizontal/vertical line, rectangle, Fibonacci retracement, brush, text, measure. Magnet snap, undo, move/resize, color/width. Drawings are saved per symbol in the browser.
 - **Indicators:** SMA, EMA 50/200, Bollinger Bands, Volume, RSI, MACD.
 - **Analyze:** trend / momentum / volatility signals, support and resistance levels, one-click auto levels and auto Fibonacci.

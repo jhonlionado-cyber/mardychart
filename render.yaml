@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: chartlite
+    name: mardychart
     runtime: static
     staticPublishPath: ./public
     pullRequestPreviewsEnabled: false

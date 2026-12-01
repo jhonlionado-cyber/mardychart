@@ -1,5 +1,5 @@
-/* ChartLite – free crypto charts with drawing tools.
-   Data: Binance public market-data API. Charts: TradingView Lightweight Charts (Apache-2.0). */
+/* Mardychart – free charts for crypto, gold, silver, forex and more, with drawing tools.
+   Data: Binance, Bitget and ECB (Frankfurter) public APIs. Charts: TradingView Lightweight Charts (Apache-2.0). */
 (() => {
 'use strict';
 const LW = window.LightweightCharts;
@@ -9,19 +9,51 @@ const $ = (s, r = document) => r.querySelector(s);
 /* ======================================================================
    Config / state
    ====================================================================== */
-const PAIRS = ['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','TRXUSDT','LINKUSDT','DOTUSDT','LTCUSDT','BCHUSDT','NEARUSDT','ATOMUSDT','UNIUSDT','APTUSDT','ARBUSDT','OPUSDT','SUIUSDT','PEPEUSDT','SHIBUSDT','TONUSDT','INJUSDT','FILUSDT','ETCUSDT','XLMUSDT','AAVEUSDT','ETHBTC','SOLBTC'];
+const CRYPTO = ['BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','TRXUSDT','LINKUSDT','DOTUSDT','LTCUSDT','BCHUSDT','NEARUSDT','ATOMUSDT','UNIUSDT','APTUSDT','ARBUSDT','OPUSDT','SUIUSDT','PEPEUSDT','SHIBUSDT','TONUSDT','INJUSDT','FILUSDT','ETCUSDT','XLMUSDT','AAVEUSDT','ETHBTC','SOLBTC'];
 const TFS = [['1m',60],['5m',300],['15m',900],['1h',3600],['4h',14400],['1d',86400],['1w',604800]];
 const TF_SEC = Object.fromEntries(TFS);
 const API = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const WSBASE = 'wss://data-stream.binance.vision/ws/';
+const BG = 'https://api.bitget.com';
+const BG_G = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
+// ECB reference-rate currencies (Frankfurter API) – any pair of these works as daily forex
+const FXC = { AUD:'Australian Dollar', BRL:'Brazilian Real', CAD:'Canadian Dollar', CHF:'Swiss Franc', CNY:'Chinese Yuan', CZK:'Czech Koruna', DKK:'Danish Krone', EUR:'Euro', GBP:'British Pound', HKD:'Hong Kong Dollar', HUF:'Hungarian Forint', IDR:'Indonesian Rupiah', ILS:'Israeli Shekel', INR:'Indian Rupee', ISK:'Icelandic Krona', JPY:'Japanese Yen', KRW:'South Korean Won', MXN:'Mexican Peso', MYR:'Malaysian Ringgit', NOK:'Norwegian Krone', NZD:'New Zealand Dollar', PHP:'Philippine Peso', PLN:'Polish Zloty', RON:'Romanian Leu', SEK:'Swedish Krona', SGD:'Singapore Dollar', THB:'Thai Baht', TRY:'Turkish Lira', USD:'US Dollar', ZAR:'South African Rand' };
+const CATALOG = [];
+const add = (id, p, s, name, cat) => CATALOG.push({ id, p, s, name, cat });
+// Metals / commodities (Bitget market data, 24/5 perpetual prices tracking spot)
+add('XAUUSD', 'bg', 'XAUUSDT', 'Gold', 'Metals'); add('XAGUSD', 'bg', 'XAGUSDT', 'Silver', 'Metals');
+add('XPTUSD', 'bg', 'XPTUSDT', 'Platinum', 'Metals'); add('XPDUSD', 'bg', 'XPDUSDT', 'Palladium', 'Metals');
+add('COPPER', 'bg', 'COPPERUSDT', 'Copper', 'Metals'); add('PAXGUSDT', 'bn', 'PAXGUSDT', 'Gold token (PAXG)', 'Metals');
+// Forex – live intraday
+add('EURUSD', 'bg', 'EURUSDUSDT', 'Euro / US Dollar', 'Forex'); add('GBPUSD', 'bg', 'GBPUSDUSDT', 'British Pound / US Dollar', 'Forex');
+add('EURUSDT', 'bn', 'EURUSDT', 'Euro / USDT (live)', 'Forex'); add('USDTTRY', 'bn', 'USDTTRY', 'USDT / Turkish Lira (live)', 'Forex');
+add('USDTBRL', 'bn', 'USDTBRL', 'USDT / Brazilian Real (live)', 'Forex'); add('USDTMXN', 'bn', 'USDTMXN', 'USDT / Mexican Peso (live)', 'Forex');
+add('USDTZAR', 'bn', 'USDTZAR', 'USDT / South African Rand (live)', 'Forex');
+// Forex – daily ECB rates (all crosses)
+['USDJPY','USDCHF','USDCAD','AUDUSD','NZDUSD','EURGBP','EURJPY','GBPJPY','AUDJPY','CADJPY','CHFJPY','EURCHF','EURAUD','EURCAD','EURNZD','GBPCHF','GBPAUD','GBPCAD','AUDNZD','AUDCAD','NZDJPY','USDCNY','USDINR','USDKRW','USDSGD','USDHKD','USDMXN','USDZAR','USDBRL','USDTRY','USDSEK','USDNOK','USDDKK','USDPLN','USDCZK','USDHUF','USDTHB','USDIDR','USDPHP','USDMYR','USDILS']
+  .forEach(s => add(s, 'fx', s, `${FXC[s.slice(0, 3)]} / ${FXC[s.slice(3)]} (daily)`, 'Forex'));
+// Indices, stocks (Bitget tokenised perps)
+add('SP500', 'bg', 'SP500USDT', 'S&P 500', 'Indices'); add('NAS100', 'bg', 'NDX100USDT', 'Nasdaq 100', 'Indices'); add('DXY', 'bg', 'DXYUSDT', 'US Dollar Index', 'Indices');
+add('TSLA', 'bg', 'TSLAUSDT', 'Tesla', 'Stocks'); add('NVDA', 'bg', 'NVDAUSDT', 'Nvidia', 'Stocks'); add('AAPL', 'bg', 'AAPLUSDT', 'Apple', 'Stocks'); add('GOOGL', 'bg', 'GOOGLUSDT', 'Alphabet (Google)', 'Stocks');
+CRYPTO.forEach(p => add(p, 'bn', p, p.endsWith('BTC') ? p.slice(0, -3) + ' / Bitcoin' : p.replace(/USDT$/, '') + ' / Tether', 'Crypto'));
+const CATS = ['All', 'Crypto', 'Metals', 'Forex', 'Indices', 'Stocks'];
+function resolve(raw) {
+  const id = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!id) return null;
+  const hit = CATALOG.find(c => c.id === id); if (hit) return hit;
+  if (/^[A-Z]{6}$/.test(id) && FXC[id.slice(0, 3)] && FXC[id.slice(3)] && id.slice(0, 3) !== id.slice(3))
+    return { id, p: 'fx', s: id, name: `${FXC[id.slice(0, 3)]} / ${FXC[id.slice(3)]} (daily)`, cat: 'Forex' };
+  if (/^[A-Z0-9]{5,15}$/.test(id)) return { id, p: 'bn', s: id, name: id, cat: 'Crypto' }; // any other Binance spot symbol
+  return null;
+}
 const UP = '#26a69a', DOWN = '#ef5350';
 const THEMES = {
   dark:  { bg: '#0e1117', text: '#aab4c3', grid: '#18202b', border: '#2a3442', cross: '#6b7789', label: '#d5dbe3' },
   light: { bg: '#ffffff', text: '#4b5a6d', grid: '#eef1f5', border: '#d5dce5', cross: '#8a97a8', label: '#1d2733' },
 };
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('cl.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('cl.' + k, JSON.stringify(v)); } catch {} },
+  get(k, d) { try { const v = localStorage.getItem('mc.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('mc.' + k, JSON.stringify(v)); } catch {} },
 };
 
 const S = {
@@ -43,10 +75,12 @@ const S = {
 // URL hash: #SYMBOL/tf
 (function readHash() {
   const m = location.hash.slice(1).split('/');
-  if (m[0] && /^[A-Za-z0-9]{5,15}$/.test(m[0])) S.symbol = m[0].toUpperCase();
+  if (m[0] && /^[A-Za-z0-9]{3,15}$/.test(m[0])) S.symbol = m[0].toUpperCase();
   if (m[1] && TF_SEC[m[1]]) S.tf = m[1];
   else S.tf = store.get('tf', S.tf);
   if (!location.hash) S.symbol = store.get('symbol', S.symbol);
+  S.m = resolve(S.symbol) || resolve('BTCUSDT'); S.symbol = S.m.id;
+  if (S.m.p === 'fx' && S.tf !== '1w') S.tf = '1d';
 })();
 
 /* ======================================================================
@@ -184,7 +218,7 @@ function fillIndicators() {
   if (IS.ema50) IS.ema50.setData(pts(ema(c, 50)));
   if (IS.ema200) IS.ema200.setData(pts(ema(c, 200)));
   if (IS.bb) { const b = bbands(c); IS.bb[0].setData(pts(b.up)); IS.bb[1].setData(pts(b.mid)); IS.bb[2].setData(pts(b.lo)); }
-  if (IS.vol) IS.vol.setData(d.map(volPoint));
+  if (IS.vol) IS.vol.setData(d[d.length - 1].volume > 0 || d[0].volume > 0 ? d.map(volPoint) : []);
   if (IS.rsi) IS.rsi.setData(pts(rsi(c)));
   if (IS.macd) {
     const m = macd(c);
@@ -197,8 +231,9 @@ let indTimer = 0;
 function scheduleInd() { if (indTimer) return; indTimer = setTimeout(() => { indTimer = 0; fillIndicators(); }, 700); }
 
 /* ======================================================================
-   Data loading (REST + WebSocket)
+   Data providers (Binance spot, Bitget market data, Frankfurter/ECB)
    ====================================================================== */
+async function getJSON(url) { const r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
 async function api(path) {
   let err;
   for (const base of API) {
@@ -208,31 +243,97 @@ async function api(path) {
   throw err;
 }
 const parseK = a => a.map(k => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
-let loadTok = 0, loadingMore = false, noMore = false, sock = null, retryT = 0, retryN = 0;
+const ALL_TFS = TFS.map(t => t[0]);
+const fxCache = new Map();
+
+const PROV = {
+  bn: {
+    tfs: ALL_TFS,
+    async klines(m, tf, endSec) { return parseK(await api(`/api/v3/klines?symbol=${m.s}&interval=${tf}&limit=1000${endSec ? `&endTime=${endSec * 1000 - 1}` : ''}`)); },
+    live(m, tf, cb) {
+      let ws, dead = false, retry = 0, timer = 0;
+      const open = () => {
+        ws = new WebSocket(WSBASE + m.s.toLowerCase() + '@kline_' + tf);
+        ws.onopen = () => { retry = 0; };
+        ws.onmessage = ev => { let j; try { j = JSON.parse(ev.data); } catch { return; } const k = j.k; if (k) cb({ time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }); };
+        ws.onclose = () => { if (!dead) timer = setTimeout(open, Math.min(15000, 1500 * ++retry)); };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+      };
+      open();
+      return () => { dead = true; clearTimeout(timer); try { ws.close(); } catch {} };
+    },
+    async ticker(m) { const t = await api(`/api/v3/ticker/24hr?symbol=${m.s}`); return { chg: +t.priceChangePercent, hi: +t.highPrice, lo: +t.lowPrice, vol: +t.volume }; },
+  },
+  bg: {
+    tfs: ALL_TFS,
+    async klines(m, tf, endSec, limit = 1000) {
+      const j = await getJSON(`${BG}/api/v2/mix/market/candles?symbol=${m.s}&productType=USDT-FUTURES&granularity=${BG_G[tf]}&limit=${limit}${endSec ? `&endTime=${endSec * 1000 - 1}` : ''}`);
+      if (j.code !== '00000') throw new Error(j.msg || 'bad response');
+      return j.data.map(k => ({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
+    },
+    live(m, tf, cb) {
+      let dead = false, timer = 0;
+      const tick = async () => { try { (await PROV.bg.klines(m, tf, 0, 3)).forEach(cb); } catch {} if (!dead) timer = setTimeout(tick, 3000); };
+      timer = setTimeout(tick, 3000);
+      return () => { dead = true; clearTimeout(timer); };
+    },
+    async ticker(m) { const j = await getJSON(`${BG}/api/v2/mix/market/ticker?symbol=${m.s}&productType=USDT-FUTURES`); const t = j.data[0]; return { chg: +t.change24h * 100, hi: +t.high24h, lo: +t.low24h, vol: +t.baseVolume }; },
+  },
+  fx: {
+    tfs: ['1d', '1w'],
+    async klines(m, tf, endSec) {
+      if (endSec) return [];
+      const b = m.s.slice(0, 3), q = m.s.slice(3);
+      let days = fxCache.get(m.s);
+      if (!days) {
+        const j = await getJSON(`https://api.frankfurter.dev/v1/1999-01-04..?base=${b}&symbols=${q}`);
+        days = Object.keys(j.rates).sort().map(d => [Date.parse(d + 'T00:00:00Z') / 1000, j.rates[d][q]]).filter(x => x[1] > 0);
+        fxCache.set(m.s, days);
+      }
+      const out = days.map(([t, c], i) => { const o = i ? days[i - 1][1] : c; return { time: t, open: o, high: Math.max(o, c), low: Math.min(o, c), close: c, volume: 0 }; });
+      if (tf === '1d') return out;
+      const wk = [];
+      for (const d of out) {
+        const ws = d.time - ((new Date(d.time * 1000).getUTCDay() + 6) % 7) * 86400, w = wk[wk.length - 1];
+        if (w && w.time === ws) { w.high = Math.max(w.high, d.high); w.low = Math.min(w.low, d.low); w.close = d.close; }
+        else wk.push({ time: ws, open: d.open, high: d.high, low: d.low, close: d.close, volume: 0 });
+      }
+      return wk;
+    },
+    live() { return () => {}; },
+    async ticker() { return null; },
+  },
+};
+
+let loadTok = 0, loadingMore = false, noMore = false, stopLive = null;
 
 async function load(first = false) {
-  const tok = ++loadTok; closeWS(); noMore = false;
-  showLoading(true);
+  const tok = ++loadTok; stopFeed(); noMore = false;
+  showLoading(true); syncTfButtons();
   try {
-    const raw = await api(`/api/v3/klines?symbol=${S.symbol}&interval=${S.tf}&limit=1000`);
+    const data = await PROV[S.m.p].klines(S.m, S.tf);
     if (tok !== loadTok) return;
-    S.data = parseK(raw);
-    if (!S.data.length) throw new Error('empty');
+    if (!data.length) throw new Error('empty');
+    S.data = data;
     store.set('symbol', S.symbol); store.set('tf', S.tf);
     history.replaceState(null, '', `#${S.symbol}/${S.tf}`);
-    document.title = `${S.symbol} ${S.tf} – ChartLite`;
+    document.title = `${S.symbol} ${S.tf} – Mardychart`;
     const last = S.data[S.data.length - 1].close, dp = decimals(last);
     candle.applyOptions({ priceFormat: { type: 'price', precision: dp, minMove: Math.pow(10, -dp) } });
     candle.setData(S.data);
     fillIndicators();
     fitView();
     loadDrawings(); updateLegend(); dirty = true;
-    openWS(); loadTicker();
+    startFeed(); loadTicker();
+    $('#symbol').value = S.symbol;
+    if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
     if (S.panelOpen) renderPanel();
   } catch (e) {
     if (tok !== loadTok) return;
-    toast(first ? 'Could not load data. Check your connection.' : `Symbol "${S.symbol}" not found. Try something like SOLUSDT.`);
-    if (!first && S.prevSymbol) { S.symbol = S.prevSymbol; $('#symbol').value = S.symbol; load(true); }
+    if (!first && S.prevM) {
+      toast(`No data for "${S.m.id}". Try a symbol from the list.`);
+      S.m = S.prevM; S.symbol = S.m.id; S.prevM = null; $('#symbol').value = S.symbol; if (S.m.p === 'fx' && S.tf !== '1w') S.tf = '1d'; load(true);
+    } else toast('Could not load data. Check your connection.');
   } finally { if (tok === loadTok) showLoading(false); }
 }
 function fitView() {
@@ -242,13 +343,16 @@ function fitView() {
   chart.priceScale('right').applyOptions({ autoScale: true });
 }
 function showLoading(on) { chartEl.style.opacity = on ? .55 : 1; }
+function syncTfButtons() {
+  const ok = PROV[S.m.p].tfs;
+  document.querySelectorAll('#tfs button').forEach(b => { b.disabled = !ok.includes(b.dataset.tf); b.classList.toggle('on', b.dataset.tf === S.tf); });
+}
 
 async function loadMore() {
   if (loadingMore || noMore || !S.data.length || S.data.length > 20000) return;
   loadingMore = true; const tok = loadTok;
   try {
-    const first = S.data[0].time;
-    const older = parseK(await api(`/api/v3/klines?symbol=${S.symbol}&interval=${S.tf}&limit=1000&endTime=${first * 1000 - 1}`));
+    const older = await PROV[S.m.p].klines(S.m, S.tf, S.data[0].time);
     if (tok !== loadTok) return;
     if (!older.length) { noMore = true; return; }
     const r = ts.getVisibleLogicalRange();
@@ -260,37 +364,38 @@ async function loadMore() {
 }
 ts.subscribeVisibleLogicalRangeChange(r => { if (r && r.from < 15) loadMore(); });
 
-function closeWS() { clearTimeout(retryT); if (sock) { const s = sock; sock = null; try { s.close(); } catch {} } }
-function openWS() {
-  closeWS();
-  const ws = new WebSocket(WSBASE + S.symbol.toLowerCase() + '@kline_' + S.tf); sock = ws;
-  ws.onopen = () => { retryN = 0; };
-  ws.onmessage = ev => {
-    let m; try { m = JSON.parse(ev.data); } catch { return; }
-    const k = m.k; if (!k || !S.data.length) return;
-    const bar = { time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v };
-    const last = S.data[S.data.length - 1];
-    if (bar.time === last.time) S.data[S.data.length - 1] = bar;
-    else if (bar.time > last.time) S.data.push(bar); else return;
-    candle.update(bar); if (IS.vol) IS.vol.update(volPoint(bar));
-    scheduleInd(); updatePrice(bar.close); updateLegend();
-  };
-  ws.onclose = () => { if (sock === ws) { retryT = setTimeout(openWS, Math.min(15000, 1500 * ++retryN)); } };
-  ws.onerror = () => { try { ws.close(); } catch {} };
+function stopFeed() { clearTimeout(tickerT); if (stopLive) { stopLive(); stopLive = null; } }
+function startFeed() { stopLive = PROV[S.m.p].live(S.m, S.tf, onBar); }
+function onBar(bar) {
+  if (!S.data.length) return;
+  const last = S.data[S.data.length - 1];
+  if (bar.time === last.time) S.data[S.data.length - 1] = bar;
+  else if (bar.time > last.time) S.data.push(bar);
+  else { // an earlier bar re-sent by polling: refresh it if it changed
+    const i = S.data.length - 1 - Math.round((last.time - bar.time) / iv(0));
+    const o = S.data[i];
+    if (o && o.time === bar.time && (o.close !== bar.close || o.high !== bar.high || o.low !== bar.low)) { S.data[i] = bar; candle.setData(S.data); scheduleInd(); }
+    return;
+  }
+  candle.update(bar); if (IS.vol) IS.vol.update(volPoint(bar));
+  scheduleInd(); updatePrice(bar.close); updateLegend();
 }
 let tickerT = 0, t24 = null;
 async function loadTicker() {
-  clearTimeout(tickerT);
-  try { t24 = await api(`/api/v3/ticker/24hr?symbol=${S.symbol}`); renderTicker(); } catch {}
+  clearTimeout(tickerT); const tok = loadTok;
+  try { const t = await PROV[S.m.p].ticker(S.m); if (tok !== loadTok) return; t24 = t; renderTicker(); } catch {}
   tickerT = setTimeout(loadTicker, 30000);
 }
 function renderTicker() {
-  if (!t24) return;
-  const ch = parseFloat(t24.priceChangePercent), el = $('#tk-chg');
+  const d = S.data, last = d.length ? d[d.length - 1].close : null; if (last == null) return;
+  let t = t24, ch = null, tip = '';
+  if (S.m.p === 'fx') { const prev = d.length > 1 ? d[d.length - 2].close : last; ch = (last - prev) / prev * 100; tip = 'Change vs previous ECB reference rate'; }
+  else if (t) { ch = t.chg; tip = `24h high ${fmtP(t.hi)} · low ${fmtP(t.lo)} · volume ${fmtVol(t.vol)}`; }
+  const el = $('#tk-chg'), pe = $('#tk-price');
+  pe.textContent = fmtP(last);
+  if (ch == null || isNaN(ch)) { el.textContent = ''; pe.className = 'tk-price'; return; }
   el.textContent = `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`; el.className = 'tk-chg ' + (ch >= 0 ? 'up' : 'down');
-  $('#tk-price').textContent = fmtP(S.data.length ? S.data[S.data.length - 1].close : +t24.lastPrice);
-  $('#tk-price').className = 'tk-price ' + (ch >= 0 ? 'up' : 'down');
-  $('#ticker').title = `24h high ${fmtP(+t24.highPrice)} · low ${fmtP(+t24.lowPrice)} · volume ${fmtVol(+t24.volume)}`;
+  pe.className = 'tk-price ' + (ch >= 0 ? 'up' : 'down'); $('#ticker').title = tip;
 }
 function updatePrice(p) { $('#tk-price').textContent = fmtP(p); }
 
@@ -309,7 +414,7 @@ function updateLegend() {
     `<span><span class="k">L</span><span class="${cls}">${fmtP(b.low)}</span></span>` +
     `<span><span class="k">C</span><span class="${cls}">${fmtP(b.close)}</span></span>` +
     `<span class="${cls}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>` +
-    (b.volume != null ? `<span><span class="k">Vol</span>${fmtVol(b.volume)}</span>` : '');
+    (b.volume > 0 ? `<span><span class="k">Vol</span>${fmtVol(b.volume)}</span>` : '');
 }
 
 /* ======================================================================
@@ -317,8 +422,23 @@ function updateLegend() {
    ====================================================================== */
 let cw = 0, ch = 0, dpr = 1, dirty = true, lastSig = '';
 const iv = () => TF_SEC[S.tf];
-const t2x = t => S.data.length ? ts.logicalToCoordinate((t - S.data[0].time) / iv()) : null;
-const x2t = x => { const l = ts.coordinateToLogical(x); return l == null || !S.data.length ? null : S.data[0].time + l * iv(); };
+// time <-> logical bar index; interpolates across gaps (weekends) and extrapolates past both ends
+function t2l(t) {
+  const d = S.data, n = d.length; if (!n) return null;
+  if (t <= d[0].time) return (t - d[0].time) / iv();
+  if (t >= d[n - 1].time) return n - 1 + (t - d[n - 1].time) / iv();
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (d[mid].time <= t) lo = mid; else hi = mid; }
+  return lo + (t - d[lo].time) / (d[lo + 1].time - d[lo].time);
+}
+function l2t(l) {
+  const d = S.data, n = d.length; if (!n) return null;
+  if (l <= 0) return d[0].time + l * iv();
+  if (l >= n - 1) return d[n - 1].time + (l - (n - 1)) * iv();
+  const i = Math.floor(l); return d[i].time + (l - i) * (d[i + 1].time - d[i].time);
+}
+const t2x = t => { const l = t2l(t); return l == null ? null : ts.logicalToCoordinate(l); };
+const x2t = x => { const l = ts.coordinateToLogical(x); return l == null ? null : l2t(l); };
 const p2y = p => candle.priceToCoordinate(p);
 const y2p = y => candle.coordinateToPrice(y);
 const px = pt => ({ x: t2x(pt.t), y: p2y(pt.p) });
@@ -435,7 +555,7 @@ function drawShape(d, sel, preview) {
       const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(a.x - b.x), h = Math.abs(a.y - b.y);
       c.globalAlpha = .13; c.fillRect(x, y, w, h); c.globalAlpha = 1; c.setLineDash([]);
       seg({ x: (a.x + b.x) / 2, y: a.y }, { x: (a.x + b.x) / 2, y: b.y }); seg({ x: a.x, y: (a.y + b.y) / 2 }, { x: b.x, y: (a.y + b.y) / 2 });
-      const bars = Math.round((d.pts[1].t - d.pts[0].t) / iv());
+      const bars = Math.round(t2l(d.pts[1].t) - t2l(d.pts[0].t));
       const txt = `${up ? '+' : ''}${fmtP(dp)} (${up ? '+' : ''}${pc.toFixed(2)}%)  ·  ${bars} bars  ·  ${fmtDur(d.pts[1].t - d.pts[0].t)}`;
       c.font = '12px system-ui,sans-serif'; const tw = c.measureText(txt).width + 14;
       const tx = Math.min(Math.max((a.x + b.x) / 2 - tw / 2, 4), Math.max(4, cw - tw - 4)), ty = up ? y - 14 : y + h + 14;
@@ -681,15 +801,11 @@ function applyLog() { chart.priceScale('right').applyOptions({ mode: S.log ? 1 :
    Header UI
    ====================================================================== */
 function buildHeader() {
-  $('#pairs').innerHTML = PAIRS.map(p => `<option value="${p}">`).join('');
   $('#symbol').value = S.symbol;
-  $('#tfs').innerHTML = TFS.map(([k]) => `<button data-tf="${k}" class="${k === S.tf ? 'on' : ''}">${k}</button>`).join('');
-  $('#tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.tf = b.dataset.tf; document.querySelectorAll('#tfs button').forEach(x => x.classList.toggle('on', x === b)); load(); });
-  const symEl = $('#symbol');
-  const go = () => { const v = symEl.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); if (!v || v === S.symbol) { symEl.value = S.symbol; return; } S.prevSymbol = S.symbol; S.symbol = v; symEl.value = v; load(); symEl.blur(); };
-  symEl.addEventListener('change', go);
-  symEl.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  symEl.addEventListener('focus', () => symEl.select());
+  $('#tfs').innerHTML = TFS.map(([k]) => `<button data-tf="${k}">${k}</button>`).join('');
+  $('#tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled || b.dataset.tf === S.tf) return; S.tf = b.dataset.tf; load(); });
+  syncTfButtons();
+  buildPicker();
 
   // indicators menu
   const menu = $('#ind-menu'), btn = $('#btn-ind');
@@ -704,6 +820,45 @@ function buildHeader() {
   $('#btn-analyze').addEventListener('click', () => togglePanel());
   $('#panel-close').addEventListener('click', () => togglePanel(false));
 }
+
+/* --- symbol picker --- */
+function buildPicker() {
+  const symEl = $('#symbol'), pk = $('#picker'); let cat = 'All', q = '';
+  const clean = v => v.toUpperCase().replace(/[^A-Z0-9 ]/g, '');
+  const matches = () => {
+    const w = clean(q).trim(), nw = w.replace(/ /g, '');
+    return CATALOG.filter(c => (cat === 'All' || c.cat === cat) && (!w || c.id.includes(nw) || clean(c.name).includes(w))).slice(0, 80);
+  };
+  const render = () => {
+    const list = matches();
+    pk.innerHTML = `<div class="pk-tabs">${CATS.map(c => `<button data-cat="${c}" class="${c === cat ? 'on' : ''}">${c}</button>`).join('')}</div>` +
+      `<div class="pk-list">${list.map(c => `<button class="pk-row" data-id="${c.id}"><b>${c.id}</b><span>${c.name}</span><em>${c.cat}</em></button>`).join('') ||
+        `<div class="pk-empty">No match. Press Enter to try “${clean(q).trim()}” as a Binance symbol or forex pair (e.g. EUR/JPY).</div>`}</div>`;
+  };
+  const open = () => { const r = symEl.getBoundingClientRect(); pk.style.left = Math.max(8, Math.min(r.left, innerWidth - 368)) + 'px'; pk.style.top = r.bottom + 6 + 'px'; pk.hidden = false; render(); };
+  const close = () => { pk.hidden = true; q = ''; symEl.value = S.symbol; };
+  const choose = id => {
+    const m = resolve(id); pk.hidden = true; q = ''; symEl.blur();
+    if (!m || m.id === S.symbol) { symEl.value = S.symbol; return; }
+    S.prevM = S.m; S.m = m; S.symbol = m.id; symEl.value = m.id;
+    if (!PROV[m.p].tfs.includes(S.tf)) S.tf = '1d';
+    load();
+  };
+  symEl.addEventListener('focus', () => { symEl.select(); q = ''; open(); });
+  symEl.addEventListener('click', () => { if (pk.hidden) open(); });
+  symEl.addEventListener('input', () => { q = symEl.value; if (pk.hidden) open(); else render(); });
+  symEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); const w = clean(symEl.value).replace(/ /g, ''); const exact = CATALOG.find(c => c.id === w); choose(exact ? exact.id : (matches()[0] && q ? matches()[0].id : w)); }
+    else if (e.key === 'Escape') { close(); symEl.blur(); }
+  });
+  pk.addEventListener('click', e => {
+    e.stopPropagation();
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.cat) { cat = t.dataset.cat; render(); } else if (t.dataset.id) choose(t.dataset.id);
+  });
+  document.addEventListener('click', e => { if (!pk.hidden && e.target !== symEl && !pk.contains(e.target)) close(); });
+  window.addEventListener('resize', () => { if (!pk.hidden) open(); });
+}
 let toastT = 0;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
 
@@ -714,7 +869,7 @@ function screenshot() {
     const c = out.getContext('2d'); c.drawImage(shot, 0, 0);
     const r = shot.width / wrap.clientWidth; c.drawImage(canvas, 0, 0, cw * r, ch * r);
     c.font = `${Math.round(12 * r)}px system-ui,sans-serif`; c.fillStyle = THEMES[S.theme].text; c.globalAlpha = .6; c.textAlign = 'right';
-    c.fillText('ChartLite', shot.width - 70 * r, 20 * r);
+    c.fillText('Mardychart', shot.width - 70 * r, 20 * r);
     out.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `${S.symbol}-${S.tf}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); });
   } catch (e) { toast('Could not save image'); }
 }
@@ -760,7 +915,7 @@ function analyze() {
   const bw = B.up.map((u, i) => u == null ? null : (u - B.lo[i]) / B.mid[i]).filter(x => x != null).slice(-120);
   const bwNow = bw[bw.length - 1], rank = bw.filter(x => x <= bwNow).length / bw.length;
   add('Bollinger %B', `${(pb * 100).toFixed(0)}%${pb > 1 ? ' · above upper band' : pb < 0 ? ' · below lower band' : ''}${rank < 0.2 ? ' · squeeze (low volatility)' : rank > 0.85 ? ' · expansion' : ''}`, 0, false);
-  const vr = d[n].volume / V[n]; add('Volume vs 20-bar avg', `${vr.toFixed(2)}×${vr > 1.5 ? ' · high' : vr < 0.6 ? ' · low' : ''}`, 0, false);
+  if (V[n] > 0) { const vr = d[n].volume / V[n]; add('Volume vs 20-bar avg', `${vr.toFixed(2)}×${vr > 1.5 ? ' · high' : vr < 0.6 ? ' · low' : ''}`, 0, false); }
   add('Volatility (ATR 14)', `${fmtP(A[n])} · ${(A[n] / price * 100).toFixed(2)}% of price`, 0, false);
 
   // levels
@@ -822,9 +977,9 @@ function togglePanel(force) {
    Boot
    ====================================================================== */
 buildHeader(); buildTools(); applyTheme(); applyLog(); syncIndicators();
-$('#wrap').insertAdjacentHTML('afterend', '<footer class="credit">Data: Binance public API · Charts: <a href="https://github.com/tradingview/lightweight-charts" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> · Not financial advice</footer>');
+$('#wrap').insertAdjacentHTML('afterend', '<footer class="credit">Data: Binance, Bitget &amp; ECB public APIs · Charts: <a href="https://github.com/tradingview/lightweight-charts" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> · Not financial advice</footer>');
 new ResizeObserver(() => sizeCheck(true)).observe(wrap);
 load(true).then(() => { if (!store.get('seen', false)) { store.set('seen', true); setTimeout(() => toast('Pick a tool on the left and click on the chart to draw'), 800); } });
 requestAnimationFrame(frame);
-window.__cl = { S, chart, candle };   // handy for debugging
+window.__mc = { S, chart, candle };   // handy for debugging
 })();
