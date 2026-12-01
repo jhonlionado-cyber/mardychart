@@ -112,6 +112,35 @@ const candle = chart.addSeries(CandlestickSeries, {
 let IS = {}; // indicator series
 const markers = LW.createSeriesMarkers(candle, []);
 
+// Star markers (the built-in marker shapes have no star), drawn by a small series primitive.
+// items: { time, price, dy (px offset), color }
+class StarPrimitive {
+  constructor() { this.items = []; this.chart = null; this.series = null; this.req = null; }
+  attached(p) { this.chart = p.chart; this.series = p.series; this.req = p.requestUpdate; }
+  detached() { this.chart = this.series = this.req = null; }
+  setItems(items) { this.items = items; if (this.req) this.req(); }
+  updateAllViews() {}
+  paneViews() { return [{ zOrder: () => 'top', renderer: () => ({ draw: t => this.draw(t) }) }]; }
+  draw(target) {
+    if (!this.chart || !this.items.length) return;
+    const ts2 = this.chart.timeScale();
+    target.useBitmapCoordinateSpace(({ context: c, horizontalPixelRatio: hr, verticalPixelRatio: vr, bitmapSize }) => {
+      for (const it of this.items) {
+        const x = ts2.timeToCoordinate(it.time), y = this.series.priceToCoordinate(it.price);
+        if (x == null || y == null) continue;
+        const cx = x * hr, cy = (y + it.dy) * vr, r = 8 * hr;
+        if (cx < -r || cx > bitmapSize.width + r) continue;
+        c.beginPath();
+        for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? r * 0.45 : r; c.lineTo(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad); }
+        c.closePath(); c.fillStyle = it.color; c.fill();
+        c.lineWidth = 1.2 * hr; c.strokeStyle = 'rgba(0,0,0,.65)'; c.stroke();
+      }
+    });
+  }
+}
+const GSTAR = '#00e676', RSTAR = '#ff1744';
+const starsMain = new StarPrimitive(); candle.attachPrimitive(starsMain);
+
 function tickFmt(t, type) {
   const d = new Date(t * 1000);
   switch (type) {
@@ -325,7 +354,8 @@ function syncIndicators() {
     const k = line('#42a5f5', Object.assign({ lastValueVisible: true }, rng), p), dl = line('#ff9800', rng, p);
     k.createPriceLine({ price: S.cfg.slo, color: '#26a69acc', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '' });
     k.createPriceLine({ price: S.cfg.shi, color: '#ef5350cc', lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: '' });
-    return [k, dl];
+    const arr = [k, dl]; arr.star = new StarPrimitive(); k.attachPrimitive(arr.star);
+    return arr;
   });
   const np = chart.panes().length;
   chart.panes().forEach((p, i) => p.setStretchFactor(i === 0 ? (np === 1 ? 1 : np === 2 ? 3 : 3.2) : 1));
@@ -343,16 +373,18 @@ function fillIndicators() {
   if (IS.rsi) IS.rsi.setData(pts(rsi(c)));
   if (IS.zz) { const dev = zzDev(); IS.zz.applyOptions({ title: `ZigZag ${dev.toFixed(dev < 1 ? 2 : 1)}%` }); IS.zz.setData(zigzag(d, dev).map(q => ({ time: d[q.i].time, value: q.p }))); }
   if (IS.stoch) { const st = stoch(d); IS.stoch[0].setData(pts(st.k)); IS.stoch[1].setData(pts(st.d)); }
-  // swing signals: %K leaving the extreme low / high zone
+  // stochastic stars: green when %K reaches the low level (default 2), red when it reaches the high level (default 98)
   const mk = [];
   if (IS.stoch) {
-    const k = stoch(d).k;
+    const k = stoch(d).k, onChart = [], onPane = [];
     for (let i = 1; i < k.length; i++) {
-      if (k[i] == null || k[i - 1] == null) continue;
-      if (k[i - 1] <= S.cfg.slo && k[i] > S.cfg.slo) mk.push({ time: d[i].time, position: 'belowBar', color: UP, shape: 'arrowUp', text: 'Low' });
-      else if (k[i - 1] >= S.cfg.shi && k[i] < S.cfg.shi) mk.push({ time: d[i].time, position: 'aboveBar', color: DOWN, shape: 'arrowDown', text: 'High' });
+      if (k[i] == null) continue;
+      const wasLo = k[i - 1] != null && k[i - 1] <= S.cfg.slo, wasHi = k[i - 1] != null && k[i - 1] >= S.cfg.shi;
+      if (k[i] <= S.cfg.slo && !wasLo) { onChart.push({ time: d[i].time, price: d[i].low, dy: 15, color: GSTAR }); onPane.push({ time: d[i].time, price: k[i], dy: 0, color: GSTAR }); }
+      else if (k[i] >= S.cfg.shi && !wasHi) { onChart.push({ time: d[i].time, price: d[i].high, dy: -15, color: RSTAR }); onPane.push({ time: d[i].time, price: k[i], dy: 0, color: RSTAR }); }
     }
-  }
+    starsMain.setItems(onChart); IS.stoch.star.setItems(onPane);
+  } else starsMain.setItems([]);
   if (IS.scalp) {
     const sc = S.sc = computeScalp(d, S.scfg);
     IS.scalp[0].setData(pts(sc.eF)); IS.scalp[1].setData(pts(sc.eS));
