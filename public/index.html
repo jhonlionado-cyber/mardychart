@@ -7,7 +7,7 @@
 <meta name="description" content="Free live charts for crypto, gold, silver, forex, indices and stocks. Draw trend lines, Fibonacci and rectangles, add indicators and get an instant technical analysis summary. No sign-up.">
 <meta name="theme-color" content="#0e1117">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232962ff'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header id="top">
@@ -82,7 +82,17 @@
 
 <div id="picker" hidden></div>
 
+<script>
+// If the app script crashes or fails to load, say so on screen instead of leaving a blank chart.
+window.addEventListener('error', function (e) {
+  var f = String(e.filename || ''); if (f.indexOf('app.js') < 0 && f.indexOf('lightweight') < 0) return;
+  var box = document.getElementById('err'), msg = document.getElementById('err-msg'); if (!box || !msg) return;
+  msg.textContent = 'Script error: ' + (e.message || 'unknown') + ' (' + f.split('/').pop().split('?')[0] + ':' + e.lineno + '). Try Ctrl+F5 or another browser.';
+  box.hidden = false;
+});
+</script>
 <script src="vendor/lightweight-charts.js?v=5.0.8"></script>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
+<noscript><p style="padding:20px">Mardychart needs JavaScript enabled.</p></noscript>
 </body>
 </html>
