@@ -70,7 +70,7 @@ const S = {
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
   ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false, mtf: true }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
-  mtf: Object.assign({ tf: '4h', trend: true, hl: true, all: false }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
+  mtf: Object.assign({ tf: '4h', trend: true, hl: true, all: false, extend: false }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
   sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
   mcfg: Object.assign({ obk: 1.5, strongK: 2.5, tol: 0.25, bins: 40, onlyStrong: false }, store.get('mcfg', {})),   // smart money: OB impulse (x ATR), strong OB (x ATR), equal-level tolerance (x ATR), profile rows, only strong OBs
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
@@ -594,12 +594,19 @@ function drawMtf() {
         const b = H[k], isLast = k === H.length - 1;
         if (!S.mtf.all && !isLast) continue;                // default: only the previous candle's high / low, applied to the current candle
         if (b.time + sec < t0 || b.time > t1) { px = null; continue; }
-        const x1 = t2x(b.time), x2 = isLast ? cw : t2x(b.time + sec), yH = p2y(H[k - 1].high), yL = p2y(H[k - 1].low);
+        const x1 = t2x(b.time), x2 = isLast && S.mtf.extend ? cw : t2x(b.time + sec),   // default: only within the candle's own time window
+               yH = p2y(H[k - 1].high), yL = p2y(H[k - 1].low);
         if (x1 == null || x2 == null || yH == null || yL == null) { px = null; continue; }
         if (px) { ctx.strokeStyle = 'rgba(160,170,185,.35)'; ctx.lineWidth = 1; for (const [a, c] of [[px.yH, yH], [px.yL, yL]]) { ctx.beginPath(); ctx.moveTo(x1, a); ctx.lineTo(x1, c); ctx.stroke(); } ctx.lineWidth = 1.7; }
+        if (isLast && !S.mtf.extend) {                            // faint box = the candle's own time window, between the previous high and low
+          ctx.fillStyle = 'rgba(160,170,185,.07)'; ctx.fillRect(x1, Math.min(yH, yL), x2 - x1, Math.abs(yL - yH));
+          ctx.strokeStyle = 'rgba(160,170,185,.5)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+          for (const x of [x1, x2]) { ctx.beginPath(); ctx.moveTo(x, yH); ctx.lineTo(x, yL); ctx.stroke(); }
+          ctx.setLineDash([]); ctx.lineWidth = 1.7;
+        }
         ctx.strokeStyle = '#ff7043'; ctx.beginPath(); ctx.moveTo(x1, yH); ctx.lineTo(x2, yH); ctx.stroke();
         ctx.strokeStyle = '#29b6f6'; ctx.beginPath(); ctx.moveTo(x1, yL); ctx.lineTo(x2, yL); ctx.stroke();
-        if (isLast) { tag(`${lab} prev H ${fmtP(H[k - 1].high)}`, cw - 4, yH - 11, '#e64a19', 'right'); tag(`${lab} prev L ${fmtP(H[k - 1].low)}`, cw - 4, yL + 11, '#0288d1', 'right'); }
+        if (isLast) { const lx = Math.min(x2, cw) - 4; tag(`${lab} prev H ${fmtP(H[k - 1].high)}`, lx, yH - 11, '#e64a19', 'right'); tag(`${lab} prev L ${fmtP(H[k - 1].low)}`, lx, yL + 11, '#0288d1', 'right'); }
         px = { yH, yL };
       }
       ctx.restore();
@@ -1571,7 +1578,7 @@ function buildHeader() {
     store.set('scfg', S.scfg); fillIndicators();
   });
   $('#mtf-grid').innerHTML = `<label>Timeframe<select data-mtf="tf">${['1h', '4h', '1d'].map(t => `<option value="${t}"${S.mtf.tf === t ? ' selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select></label>` +
-    `<label class="chk"><input type="checkbox" data-mtf="trend"${S.mtf.trend ? ' checked' : ''}> Trend lines (resistance / support)</label><label class="chk"><input type="checkbox" data-mtf="hl"${S.mtf.hl ? ' checked' : ''}> Previous candle high / low</label><label class="chk"><input type="checkbox" data-mtf="all"${S.mtf.all ? ' checked' : ''}> Also show earlier candles (history)</label>`;
+    `<label class="chk"><input type="checkbox" data-mtf="trend"${S.mtf.trend ? ' checked' : ''}> Trend lines (resistance / support)</label><label class="chk"><input type="checkbox" data-mtf="hl"${S.mtf.hl ? ' checked' : ''}> Previous candle high / low</label><label class="chk"><input type="checkbox" data-mtf="all"${S.mtf.all ? ' checked' : ''}> Also show earlier candles (history)</label><label class="chk"><input type="checkbox" data-mtf="extend"${S.mtf.extend ? ' checked' : ''}> Extend lines to the right edge</label>`;
   $('#mtf-grid').addEventListener('change', e => {
     const t = e.target, k = t.dataset.mtf; if (!k) return;
     if (t.type === 'checkbox') S.mtf[k] = t.checked; else { S.mtf.tf = t.value; MTF.data = MTF.trend = null; MTF.warned = false; }
