@@ -4,6 +4,21 @@ services:
     runtime: static
     staticPublishPath: ./public
     pullRequestPreviewsEnabled: false
+    # Same-origin proxies for public market-data APIs. Used as a fallback for visitors whose
+    # network blocks the exchange domains directly.
+    routes:
+      - type: rewrite
+        source: /x/binance/*
+        destination: https://data-api.binance.vision/*
+      - type: rewrite
+        source: /x/bitget/*
+        destination: https://api.bitget.com/*
+      - type: rewrite
+        source: /x/okx/*
+        destination: https://www.okx.com/*
+      - type: rewrite
+        source: /x/frankfurter/*
+        destination: https://api.frankfurter.dev/*
     headers:
       - path: /*
         name: X-Content-Type-Options
