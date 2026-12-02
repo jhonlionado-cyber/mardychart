@@ -71,7 +71,7 @@ const S = {
   ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false, mtf: true }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
   mtf: Object.assign({ tf: '4h', trend: true, hl: true, all: false, mode: 'own' }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
-  sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false, slLook: 5, slBuf: 0.25, slMin: 0.8, rr: 2, showN: 1, boxes: true }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
+  sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false, slLook: 5, slBuf: 0.25, slMin: 0.8, rr: 2, showN: 1, showBoxes: false }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
   mcfg: Object.assign({ obk: 1.5, strongK: 2.5, tol: 0.25, bins: 40, onlyStrong: false }, store.get('mcfg', {})),   // smart money: OB impulse (x ATR), strong OB (x ATR), equal-level tolerance (x ATR), profile rows, only strong OBs
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
   scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
@@ -488,7 +488,7 @@ function computeVP(d, from, to, bins, va) {
 
 // ---- drawing ----
 function drawSigBoxes() {
-  const g = S.sg; if (!g || !IS.sig || !S.sgc.boxes) return; const d = S.data;
+  const g = S.sg; if (!g || !IS.sig || !S.sgc.showBoxes) return; const d = S.data;
   ctx.save();
   for (const t of g.trades.slice(-S.sgc.showN)) {
     const x1 = t2x(d[t.i].time), tEnd = Math.max(t.ri != null ? d[t.ri].time : d[d.length - 1].time + 6 * iv(), d[t.i].time + 12 * iv()), x2 = t2x(tEnd);   // at least 12 bars wide so the labels are readable
@@ -1583,7 +1583,7 @@ function notifySig(g) {                          // alert when a signal prints o
   if (key && key !== S.sigSeen) { S.sigSeen = key; fireSig(x); }
   const t = g.trades[g.trades.length - 1], rk = t && t.ri === g.end - 1 ? S.symbol + S.tf + S.data[t.ri].time : null;     // a trade just hit its TP / SL
   if (S.sigResSeen === undefined) S.sigResSeen = rk;
-  else if (rk && rk !== S.sigResSeen) { S.sigResSeen = rk; toast(`${t.res === 'win' ? 'TP hit ✓' : 'SL hit ✗'} · ${t.dir > 0 ? 'BUY' : 'SELL'} ${S.symbol} ${S.tf} (entry ${fmtP(t.entry)})`); }
+  else if (rk && rk !== S.sigResSeen && S.sgc.showBoxes) { S.sigResSeen = rk; toast(`${t.res === 'win' ? 'TP hit ✓' : 'SL hit ✗'} · ${t.dir > 0 ? 'BUY' : 'SELL'} ${S.symbol} ${S.tf} (entry ${fmtP(t.entry)})`); }
 }
 const SG_FIELDS = [['kl', 'Stochastic %K length', 2, 1], ['ks', '%K smoothing', 1, 1], ['ds', '%D smoothing', 1, 1], ['lo', 'Oversold level', 0, 1], ['hi', 'Overbought level', 50, 1], ['ml', 'Momentum length', 1, 1], ['look', 'Zone lookback (bars)', 1, 1], ['slLook', 'Stop-loss: lookback (bars)', 1, 1], ['slBuf', 'Stop-loss: buffer (x ATR)', 0, 0.05], ['slMin', 'Stop-loss: minimum size (x ATR)', 0.1, 0.1], ['rr', 'Take-profit R:R (reward : risk)', 0.5, 0.1], ['showN', 'Show last N trades', 1, 1]];
 const SM_FIELDS = [['obk', 'Order block: impulse >= x ATR', 0.5, 0.1], ['strongK', 'Strong OB: impulse >= x ATR', 1, 0.1], ['tol', 'Equal highs/lows tolerance (x ATR)', 0.05, 0.05], ['bins', 'Volume profile rows', 10, 1]];
@@ -1639,7 +1639,7 @@ function buildHeader() {
     store.set('mtf', S.mtf); dirty = true; loadMtf(true);
   });
   $('#sg-grid').innerHTML = SG_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sg="${k}" min="${mn}" step="${st}" value="${S.sgc[k]}"></label>`).join('') +
-    `<label class="chk"><input type="checkbox" data-sg="needMom"${S.sgc.needMom ? ' checked' : ''}> Require momentum to confirm</label><label class="chk"><input type="checkbox" data-sg="boxes"${S.sgc.boxes ? ' checked' : ''}> Show SL / TP boxes on the chart</label><label class="chk"><input type="checkbox" data-sg="sound"${S.sgc.sound ? ' checked' : ''}> Alert sound</label><label class="chk"><input type="checkbox" data-sg="notify"${S.sgc.notify && window.Notification && Notification.permission === 'granted' ? ' checked' : ''}> Browser notification</label>`;
+    `<label class="chk"><input type="checkbox" data-sg="needMom"${S.sgc.needMom ? ' checked' : ''}> Require momentum to confirm</label><label class="chk"><input type="checkbox" data-sg="showBoxes"${S.sgc.showBoxes ? ' checked' : ''}> Draw SL / TP boxes on the chart (off)</label><label class="chk"><input type="checkbox" data-sg="sound"${S.sgc.sound ? ' checked' : ''}> Alert sound</label><label class="chk"><input type="checkbox" data-sg="notify"${S.sgc.notify && window.Notification && Notification.permission === 'granted' ? ' checked' : ''}> Browser notification</label>`;
   $('#sg-grid').addEventListener('change', e => {
     const t = e.target, k = t.dataset.sg; if (!k) return;
     if (t.type === 'checkbox') {
