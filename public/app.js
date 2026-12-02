@@ -70,8 +70,8 @@ const S = {
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
   ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false, mtf: true }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
-  mtf: Object.assign({ tf: '4h', trend: true, hl: true, all: false, extend: false }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
-  sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
+  mtf: Object.assign({ tf: '4h', trend: true, hl: true, all: false, mode: 'own' }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
+  sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false, slLook: 5, slBuf: 0.25, slMin: 0.8, rr: 2, showN: 1, boxes: true }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
   mcfg: Object.assign({ obk: 1.5, strongK: 2.5, tol: 0.25, bins: 40, onlyStrong: false }, store.get('mcfg', {})),   // smart money: OB impulse (x ATR), strong OB (x ATR), equal-level tolerance (x ATR), profile rows, only strong OBs
   bcfg: Object.assign({ pv: 5, wk: 0.6, showWeak: true, maxLines: 3 }, store.get('bcfg', {})),   // breakout lines: pivot strength, weak-candle body (x ATR), show weak, active lines per side
   scfg: Object.assign({ ef: 20, es: 50, atr: 14, sl: 1, tp: 1.5, adx: 14, adxMin: 20, rsi: 14, cool: 6, lineBars: 15, showLast: 6, spread: 0.3, longs: true, shorts: true }, store.get('scfg', {})),   // stochastic low/high levels, zigzag deviation % (0 = auto)
@@ -487,6 +487,27 @@ function computeVP(d, from, to, bins, va) {
 }
 
 // ---- drawing ----
+function drawSigBoxes() {
+  const g = S.sg; if (!g || !IS.sig || !S.sgc.boxes) return; const d = S.data;
+  ctx.save();
+  for (const t of g.trades.slice(-S.sgc.showN)) {
+    const x1 = t2x(d[t.i].time), tEnd = Math.max(t.ri != null ? d[t.ri].time : d[d.length - 1].time + 6 * iv(), d[t.i].time + 12 * iv()), x2 = t2x(tEnd);   // at least 12 bars wide so the labels are readable
+    const yE = p2y(t.entry), yS = p2y(t.sl), yT = p2y(t.tp); if (x1 == null || x2 == null || yE == null || yS == null || yT == null) continue;
+    if (x2 < 0 || x1 > cw) continue;
+    const buy = t.dir > 0, w = Math.max(6, x2 - x1), lx = Math.max(x1, 0) + 5;
+    ctx.fillStyle = 'rgba(239,83,80,.20)'; ctx.fillRect(x1, Math.min(yE, yS), w, Math.abs(yS - yE));
+    ctx.fillStyle = 'rgba(38,166,154,.20)'; ctx.fillRect(x1, Math.min(yE, yT), w, Math.abs(yT - yE));
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(239,83,80,.75)'; ctx.setLineDash([]); ctx.strokeRect(x1, Math.min(yE, yS), w, Math.abs(yS - yE));
+    ctx.strokeStyle = 'rgba(38,166,154,.75)'; ctx.strokeRect(x1, Math.min(yE, yT), w, Math.abs(yT - yE));
+    ctx.strokeStyle = 'rgba(200,205,215,.8)'; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(x1, yE); ctx.lineTo(x1 + w, yE); ctx.stroke(); ctx.setLineDash([]);
+    const slPct = t.risk / t.entry * 100, tpPct = S.sgc.rr * slPct;
+    tag(`SL ${fmtP(t.sl)}  (−${slPct.toFixed(2)}%)`, lx, yS + (buy ? 11 : -11), '#c62828');
+    tag(`TP ${fmtP(t.tp)}  (+${tpPct.toFixed(2)}%)`, lx, yT + (buy ? -11 : 11), '#00897b');
+    tag(`${buy ? 'BUY' : 'SELL'} ${fmtP(t.entry)} · R:R ${S.sgc.rr}`, lx, yE, buy ? '#2e7d32' : '#b71c1c');
+    if (t.res) tag(t.res === 'win' ? 'TP hit ✓' : 'SL hit ✗', x1 + w - 4, t.res === 'win' ? yT : yS, t.res === 'win' ? '#00897b' : '#c62828', 'right');
+  }
+  ctx.restore();
+}
 function drawVP() {
   if (!S.ind.vp || !S.data.length) return;
   const r = ts.getVisibleLogicalRange(); if (!r) return;
@@ -556,7 +577,21 @@ function computeSig(d, c) {
     else if (zHi && dn && (!c.needMom || M[i] < M[i - 1])) sigs.push({ i, dir: -1 });
   }
   const markers = sigs.slice(-25).map(x => ({ time: d[x.i].time, position: x.dir > 0 ? 'belowBar' : 'aboveBar', color: x.dir > 0 ? '#00e676' : '#ff1744', shape: x.dir > 0 ? 'arrowUp' : 'arrowDown', text: x.dir > 0 ? 'BUY' : 'SELL' }));
-  return { K, D, M, sigs, markers, end };
+  // stop-loss beyond the last `slLook` candles' extreme (+ buffer x ATR); take-profit at R:R x the risk. Stop is checked before target.
+  const A = atr(d, 14), trades = sigs.map(x => {
+    const b = d[x.i], buy = x.dir > 0, a = A[x.i] != null ? A[x.i] : b.high - b.low;
+    let ext = buy ? Infinity : -Infinity;
+    for (let j = Math.max(0, x.i - c.slLook + 1); j <= x.i; j++) ext = buy ? Math.min(ext, d[j].low) : Math.max(ext, d[j].high);
+    const sl = buy ? ext - c.slBuf * a : ext + c.slBuf * a, risk = Math.max(Math.abs(b.close - sl), c.slMin * a), slP = b.close - x.dir * risk, tp = b.close + x.dir * c.rr * risk;
+    let res = null, ri = null;
+    for (let j = x.i + 1; j < end && !res; j++) {
+      const lo = d[j].low, hi = d[j].high;
+      if (buy) { if (lo <= slP) { res = 'loss'; ri = j; } else if (hi >= tp) { res = 'win'; ri = j; } }
+      else { if (hi >= slP) { res = 'loss'; ri = j; } else if (lo <= tp) { res = 'win'; ri = j; } }
+    }
+    return Object.assign({}, x, { entry: b.close, sl: slP, tp, risk, res, ri });
+  });
+  return { K, D, M, sigs, trades, wins: trades.filter(t => t.res === 'win').length, losses: trades.filter(t => t.res === 'loss').length, markers, end };
 }
 /* ======================================================================
    Higher-timeframe overlay (default 4H): its trend lines and each candle's previous high / low, shown on every lower timeframe
@@ -581,10 +616,24 @@ async function loadMtf(force) {
   } catch { /* try again on the next tick */ } finally { MTF.loading = false; }
 }
 setInterval(() => loadMtf(false), 30000);
+// The high / low of the previous (last closed) higher-timeframe candle, drawn only across that candle's own time window.
+function drawOwnWindows(H, sec, lab) {
+  const r = ts.getVisibleLogicalRange(); if (!r || H.length < 2) return;
+  const t0 = l2t(Math.max(0, r.from)), t1 = l2t(r.to), lastClosed = Date.now() / 1000 >= H[H.length - 1].time + sec ? H.length - 1 : H.length - 2;
+  ctx.save(); ctx.lineWidth = 1.8; ctx.lineCap = 'butt'; ctx.setLineDash([8, 6]); ctx.strokeStyle = '#ffd600';
+  for (let k = S.mtf.all ? 1 : lastClosed; k <= lastClosed; k++) {
+    const b = H[k]; if (b.time + sec < t0 || b.time > t1) continue;
+    const x1 = t2x(b.time), x2 = t2x(b.time + sec), yH = p2y(b.high), yL = p2y(b.low); if (x1 == null || x2 == null || yH == null || yL == null) continue;
+    for (const y of [yH, yL]) { ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke(); }
+    if (k === lastClosed) { ctx.setLineDash([]); const lx = Math.max(x1, 4) + 2; tag(`${lab} high ${fmtP(b.high)}`, lx, yH - 11, '#a88a00'); tag(`${lab} low ${fmtP(b.low)}`, lx, yL + 11, '#a88a00'); ctx.setLineDash([8, 6]); }
+  }
+  ctx.restore();
+}
 function drawMtf() {
   if (!mtfActive() || !MTF.data || MTF.key !== mtfKey()) return;
   const H = MTF.data, sec = TF_SEC[S.mtf.tf], lab = S.mtf.tf.toUpperCase();
-  if (S.mtf.hl) {
+  if (S.mtf.hl && S.mtf.mode === 'own') drawOwnWindows(H, sec, lab);
+  else if (S.mtf.hl) {
     const r = ts.getVisibleLogicalRange();
     if (r) {
       const t0 = l2t(Math.max(0, r.from)), t1 = l2t(r.to);
@@ -594,11 +643,11 @@ function drawMtf() {
         const b = H[k], isLast = k === H.length - 1;
         if (!S.mtf.all && !isLast) continue;                // default: only the previous candle's high / low, applied to the current candle
         if (b.time + sec < t0 || b.time > t1) { px = null; continue; }
-        const x1 = t2x(b.time), x2 = isLast && S.mtf.extend ? cw : t2x(b.time + sec),   // default: only within the candle's own time window
+        const x1 = t2x(b.time), x2 = isLast && S.mtf.mode === 'extend' ? cw : t2x(b.time + sec),   // default: only within the candle's own time window
                yH = p2y(H[k - 1].high), yL = p2y(H[k - 1].low);
         if (x1 == null || x2 == null || yH == null || yL == null) { px = null; continue; }
         if (px) { ctx.strokeStyle = 'rgba(160,170,185,.35)'; ctx.lineWidth = 1; for (const [a, c] of [[px.yH, yH], [px.yL, yL]]) { ctx.beginPath(); ctx.moveTo(x1, a); ctx.lineTo(x1, c); ctx.stroke(); } ctx.lineWidth = 1.7; }
-        if (isLast && !S.mtf.extend) {                            // faint box = the candle's own time window, between the previous high and low
+        if (isLast && S.mtf.mode !== 'extend') {                            // faint box = the candle's own time window, between the previous high and low
           ctx.fillStyle = 'rgba(160,170,185,.07)'; ctx.fillRect(x1, Math.min(yH, yL), x2 - x1, Math.abs(yL - yH));
           ctx.strokeStyle = 'rgba(160,170,185,.5)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
           for (const x of [x1, x2]) { ctx.beginPath(); ctx.moveTo(x, yH); ctx.lineTo(x, yL); ctx.stroke(); }
@@ -933,7 +982,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
+    S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; S.sigResSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker(); MTF.warned = false; loadMtf(true);
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -1129,7 +1178,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawVP(); drawMtf(); drawOB(); drawLiq(); drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
+  drawVP(); drawMtf(); drawSigBoxes(); drawOB(); drawLiq(); drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1487,8 +1536,10 @@ function drawTrendOn(T, d, o) {
     let ex, ey;
     if (ln.endI == null) { const e = extendRay({ x: x1, y: y1 }, { x: x2, y: y2 }); ex = e.x; ey = e.y; }        // active line: extend to the current price and beyond
     else { ex = t2x(d[ln.endI].time); ey = p2y(ln.p1 + (ln.p2 - ln.p1) / (ln.i2 - ln.i1) * (ln.endI - ln.i1)); if (ex == null || ey == null) continue; }
-    ctx.strokeStyle = ln.endI == null ? (ln.kind === 'res' ? (o.res || '#ff9800') : (o.sup || '#42a5f5')) : (ln.dir > 0 ? UP : DOWN);
-    ctx.lineWidth = ln.endI == null ? (o.w || 1.8) : (o.wBroken || 2.4); ctx.setLineDash([]);
+    const falling = ln.p2 < ln.p1;
+    // default style: falling resistance line = red, rising support line = green (thick); others orange / blue
+    ctx.strokeStyle = ln.endI == null ? (o.res ? (ln.kind === 'res' ? o.res : o.sup) : ln.kind === 'res' ? (falling ? '#ff1744' : '#ff9800') : (!falling ? '#00e676' : '#42a5f5')) : (ln.dir > 0 ? UP : DOWN);
+    ctx.lineWidth = ln.endI == null ? (o.w || (!o.res && ((ln.kind === 'res' && falling) || (ln.kind === 'sup' && !falling)) ? 3 : 1.8)) : (o.wBroken || 2.4); ctx.setLineDash([]);
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(ex, ey); ctx.stroke();
     ctx.fillStyle = ctx.strokeStyle; for (const [x, y] of [[x1, y1], [x2, y2]]) { ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 6.283); ctx.fill(); }
     if (o.label && x2 > 0 && x2 < cw) tag(o.label + (ln.kind === 'res' ? ' trend R' : ' trend S') + (ln.endI == null ? '' : ln.dir > 0 ? ' ↑' : ' ↓'), x2 + 8, y2 + (ln.kind === 'res' ? -12 : 12), ctx.strokeStyle);
@@ -1518,20 +1569,23 @@ function beepSig(buy) {
 }
 let sigTimer = 0;
 function fireSig(x) {
-  const b = S.data[x.i], buy = x.dir > 0, g = S.sg, tm = new Date(b.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const b = S.data[x.i], buy = x.dir > 0, g = S.sg, tr = g.trades.find(z => z.i === x.i), tm = new Date(b.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const el = $('#sig-banner'); if (!el) return;
   el.className = buy ? 'buy' : 'sell';
-  el.innerHTML = `<div><b>${buy ? '▲ BUY' : '▼ SELL'}</b> signal · ${S.symbol} ${S.tf} · ${fmtP(b.close)}<small>Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} (${g.K[x.i].toFixed(1)}) crossed ${buy ? 'up' : 'down'} from the ${buy ? S.sgc.lo : S.sgc.hi} zone · Momentum ${S.sgc.ml} ${buy ? 'rising' : 'falling'} · candle closed ${tm}</small></div><button aria-label="Dismiss">✕</button>`;
+  el.innerHTML = `<div><b>${buy ? '▲ BUY' : '▼ SELL'}</b> signal · ${S.symbol} ${S.tf}<span class="sg-levels">Entry ${fmtP(tr.entry)} · <i class="dn">SL ${fmtP(tr.sl)}</i> · <i class="up">TP ${fmtP(tr.tp)}</i> · R:R ${S.sgc.rr}</span><small>Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} (${g.K[x.i].toFixed(1)}) crossed ${buy ? 'up' : 'down'} from the ${buy ? S.sgc.lo : S.sgc.hi} zone · Momentum ${S.sgc.ml} ${buy ? 'rising' : 'falling'} · candle closed ${tm}</small></div><button aria-label="Dismiss">✕</button>`;
   el.hidden = false; clearTimeout(sigTimer); sigTimer = setTimeout(() => { el.hidden = true; }, 10 * 60000);
   beepSig(buy);
-  if (S.sgc.notify && window.Notification && Notification.permission === 'granted') { try { new Notification(`${buy ? 'BUY' : 'SELL'} signal ${S.symbol} ${S.tf}`, { body: `${fmtP(b.close)} · Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} + Momentum ${S.sgc.ml}` }); } catch {} }
+  if (S.sgc.notify && window.Notification && Notification.permission === 'granted') { try { new Notification(`${buy ? 'BUY' : 'SELL'} signal ${S.symbol} ${S.tf}`, { body: `Entry ${fmtP(tr.entry)} · SL ${fmtP(tr.sl)} · TP ${fmtP(tr.tp)} (R:R ${S.sgc.rr})` }); } catch {} }
 }
 function notifySig(g) {                          // alert when a signal prints on the newest closed candle
   const x = g.sigs[g.sigs.length - 1], key = x && x.i === g.end - 1 ? S.symbol + S.tf + S.data[x.i].time : null;
   if (S.sigSeen === undefined) { S.sigSeen = key; return; }
   if (key && key !== S.sigSeen) { S.sigSeen = key; fireSig(x); }
+  const t = g.trades[g.trades.length - 1], rk = t && t.ri === g.end - 1 ? S.symbol + S.tf + S.data[t.ri].time : null;     // a trade just hit its TP / SL
+  if (S.sigResSeen === undefined) S.sigResSeen = rk;
+  else if (rk && rk !== S.sigResSeen) { S.sigResSeen = rk; toast(`${t.res === 'win' ? 'TP hit ✓' : 'SL hit ✗'} · ${t.dir > 0 ? 'BUY' : 'SELL'} ${S.symbol} ${S.tf} (entry ${fmtP(t.entry)})`); }
 }
-const SG_FIELDS = [['kl', 'Stochastic %K length', 2, 1], ['ks', '%K smoothing', 1, 1], ['ds', '%D smoothing', 1, 1], ['lo', 'Oversold level', 0, 1], ['hi', 'Overbought level', 50, 1], ['ml', 'Momentum length', 1, 1], ['look', 'Zone lookback (bars)', 1, 1]];
+const SG_FIELDS = [['kl', 'Stochastic %K length', 2, 1], ['ks', '%K smoothing', 1, 1], ['ds', '%D smoothing', 1, 1], ['lo', 'Oversold level', 0, 1], ['hi', 'Overbought level', 50, 1], ['ml', 'Momentum length', 1, 1], ['look', 'Zone lookback (bars)', 1, 1], ['slLook', 'Stop-loss: lookback (bars)', 1, 1], ['slBuf', 'Stop-loss: buffer (x ATR)', 0, 0.05], ['slMin', 'Stop-loss: minimum size (x ATR)', 0.1, 0.1], ['rr', 'Take-profit R:R (reward : risk)', 0.5, 0.1], ['showN', 'Show last N trades', 1, 1]];
 const SM_FIELDS = [['obk', 'Order block: impulse >= x ATR', 0.5, 0.1], ['strongK', 'Strong OB: impulse >= x ATR', 1, 0.1], ['tol', 'Equal highs/lows tolerance (x ATR)', 0.05, 0.05], ['bins', 'Volume profile rows', 10, 1]];
 const BK_FIELDS = [['pv', 'Swing strength (bars each side)', 2, 1], ['wk', 'Weak candle: body < x ATR', 0.1, 0.1], ['maxLines', 'Active lines per side', 1, 1]];
 function notifyScalp(sc) {                       // toast when a fresh signal appears on the newest closed candle
@@ -1578,14 +1632,14 @@ function buildHeader() {
     store.set('scfg', S.scfg); fillIndicators();
   });
   $('#mtf-grid').innerHTML = `<label>Timeframe<select data-mtf="tf">${['1h', '4h', '1d'].map(t => `<option value="${t}"${S.mtf.tf === t ? ' selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select></label>` +
-    `<label class="chk"><input type="checkbox" data-mtf="trend"${S.mtf.trend ? ' checked' : ''}> Trend lines (resistance / support)</label><label class="chk"><input type="checkbox" data-mtf="hl"${S.mtf.hl ? ' checked' : ''}> Previous candle high / low</label><label class="chk"><input type="checkbox" data-mtf="all"${S.mtf.all ? ' checked' : ''}> Also show earlier candles (history)</label><label class="chk"><input type="checkbox" data-mtf="extend"${S.mtf.extend ? ' checked' : ''}> Extend lines to the right edge</label>`;
+    `<label class="chk"><input type="checkbox" data-mtf="trend"${S.mtf.trend ? ' checked' : ''}> Trend lines (resistance / support)</label><label class="chk"><input type="checkbox" data-mtf="hl"${S.mtf.hl ? ' checked' : ''}> Previous candle high / low</label><label class="chk"><input type="checkbox" data-mtf="all"${S.mtf.all ? ' checked' : ''}> Also show earlier candles (history)</label><label>High / low drawn<select data-mtf="mode">${[['own', "On the previous candle's own time"], ['current', 'Across the current candle'], ['extend', 'Extended to the right edge']].map(([v, t]) => `<option value="${v}"${S.mtf.mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`;
   $('#mtf-grid').addEventListener('change', e => {
     const t = e.target, k = t.dataset.mtf; if (!k) return;
-    if (t.type === 'checkbox') S.mtf[k] = t.checked; else { S.mtf.tf = t.value; MTF.data = MTF.trend = null; MTF.warned = false; }
+    if (t.type === 'checkbox') S.mtf[k] = t.checked; else { S.mtf[k] = t.value; if (k === 'tf') { MTF.data = MTF.trend = null; MTF.warned = false; } }
     store.set('mtf', S.mtf); dirty = true; loadMtf(true);
   });
   $('#sg-grid').innerHTML = SG_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sg="${k}" min="${mn}" step="${st}" value="${S.sgc[k]}"></label>`).join('') +
-    `<label class="chk"><input type="checkbox" data-sg="needMom"${S.sgc.needMom ? ' checked' : ''}> Require momentum to confirm</label><label class="chk"><input type="checkbox" data-sg="sound"${S.sgc.sound ? ' checked' : ''}> Alert sound</label><label class="chk"><input type="checkbox" data-sg="notify"${S.sgc.notify && window.Notification && Notification.permission === 'granted' ? ' checked' : ''}> Browser notification</label>`;
+    `<label class="chk"><input type="checkbox" data-sg="needMom"${S.sgc.needMom ? ' checked' : ''}> Require momentum to confirm</label><label class="chk"><input type="checkbox" data-sg="boxes"${S.sgc.boxes ? ' checked' : ''}> Show SL / TP boxes on the chart</label><label class="chk"><input type="checkbox" data-sg="sound"${S.sgc.sound ? ' checked' : ''}> Alert sound</label><label class="chk"><input type="checkbox" data-sg="notify"${S.sgc.notify && window.Notification && Notification.permission === 'granted' ? ' checked' : ''}> Browser notification</label>`;
   $('#sg-grid').addEventListener('change', e => {
     const t = e.target, k = t.dataset.sg; if (!k) return;
     if (t.type === 'checkbox') {
@@ -1595,7 +1649,7 @@ function buildHeader() {
         else if (Notification.permission === 'denied') { S.sgc.notify = t.checked = false; toast('Notifications are blocked for this site in your browser settings'); }
         else if (Notification.permission === 'default') Notification.requestPermission().then(p => { S.sgc.notify = t.checked = p === 'granted'; store.set('sgc', S.sgc); });
       }
-    } else { const f = SG_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'lo') v = Math.min(v, 49); if (k === 'hi') v = Math.min(v, 100); S.sgc[k] = Math.round(v); t.value = S.sgc[k]; if (k === 'lo' || k === 'hi' || k === 'ml') dropInd('sig'); }
+    } else { const f = SG_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'lo') v = Math.min(v, 49); if (k === 'hi') v = Math.min(v, 100); S.sgc[k] = f[3] === 1 ? Math.round(v) : Math.round(v * 100) / 100; t.value = S.sgc[k]; if (k === 'lo' || k === 'hi' || k === 'ml') dropInd('sig'); }
     store.set('sgc', S.sgc); S.sigSeen = undefined; syncIndicators();
   });
   $('#sm-grid').innerHTML = SM_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sm="${k}" min="${mn}" step="${st}" value="${S.mcfg[k]}"></label>`).join('') +
@@ -1721,7 +1775,7 @@ function analyze() {
   if (sk != null) add('Stochastic (14,3,3)', `%K ${sk.toFixed(1)} · %D ${sdv.toFixed(1)}${sk <= S.cfg.slo ? ` · swing-low zone (≤${S.cfg.slo})` : sk >= S.cfg.shi ? ` · swing-high zone (≥${S.cfg.shi})` : sk > sdv ? ' · %K above %D' : ' · %K below %D'}`, 0, false);
   if (MTF.data && MTF.key === mtfKey() && MTF.data.length > 1 && mtfActive()) { const pb = MTF.data[MTF.data.length - 2]; add(`${S.mtf.tf.toUpperCase()} previous candle`, `High ${fmtP(pb.high)} · Low ${fmtP(pb.low)} · price ${price > pb.high ? 'above the high' : price < pb.low ? 'below the low' : 'inside the range'}`, 0, false); }
   const sg = computeSig(d, S.sgc), lastSig = sg.sigs[sg.sigs.length - 1];
-  add(`Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} + Mom ${S.sgc.ml}`, `%K ${sg.K[n] == null ? '-' : sg.K[n].toFixed(1)} · %D ${sg.D[n] == null ? '-' : sg.D[n].toFixed(1)} · Mom ${sg.M[n] == null ? '-' : fmtP(sg.M[n])} · ${lastSig ? 'last ' + (lastSig.dir > 0 ? 'BUY' : 'SELL') + ' ' + (n - lastSig.i) + ' bars ago' : 'no signal yet'} (${sg.sigs.filter(x => x.dir > 0).length} buy / ${sg.sigs.filter(x => x.dir < 0).length} sell loaded)`, 0, false);
+  add(`Stoch ${S.sgc.kl},${S.sgc.ks},${S.sgc.ds} + Mom ${S.sgc.ml}`, `%K ${sg.K[n] == null ? '-' : sg.K[n].toFixed(1)} · %D ${sg.D[n] == null ? '-' : sg.D[n].toFixed(1)} · Mom ${sg.M[n] == null ? '-' : fmtP(sg.M[n])} · ${lastSig ? 'last ' + (lastSig.dir > 0 ? 'BUY' : 'SELL') + ' ' + (n - lastSig.i) + ' bars ago' : 'no signal yet'} (${sg.sigs.filter(x => x.dir > 0).length} buy / ${sg.sigs.filter(x => x.dir < 0).length} sell loaded · SL/TP sim ${sg.wins}W / ${sg.losses}L)`, 0, false);
   const vp = computeVP(d, Math.max(0, n - 199), n, 40, 70);
   if (vp) add('Volume profile (200 bars)', `POC ${fmtP(vp.pocP)} · VAH ${fmtP(vp.vah)} · VAL ${fmtP(vp.val)} · ${price > vp.vah ? 'price above value area' : price < vp.val ? 'price below value area' : price >= vp.pocP ? 'inside, above POC' : 'inside, below POC'}`, 0, false);
   const strongOB = computeOB(d, S.mcfg, S.bcfg.pv).list.filter(o => o.strong), obAbove = strongOB.filter(o => o.lo > price).sort((a, b) => a.lo - b.lo)[0], obBelow = strongOB.filter(o => o.hi < price).sort((a, b) => b.hi - a.hi)[0];

@@ -225,3 +225,8 @@ html.embed #top{min-height:42px;padding:4px 8px;gap:8px}
 #sig-banner button{background:none;border:0;color:inherit;font-size:16px;cursor:pointer}
 
 .sc-grid select{width:70px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 4px;outline:none}
+
+#sig-banner .sg-levels{display:block;margin-top:4px;font-size:14.5px;font-weight:700}
+#sig-banner .sg-levels i{font-style:normal}
+#sig-banner .sg-levels .dn{color:#ff8a80}
+#sig-banner .sg-levels .up{color:#69f0ae}
