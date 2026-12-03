@@ -20,9 +20,9 @@ const BG_G = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '
 // ECB reference-rate currencies (Frankfurter API) – any pair of these works as daily forex
 const FXC = { AUD:'Australian Dollar', BRL:'Brazilian Real', CAD:'Canadian Dollar', CHF:'Swiss Franc', CNY:'Chinese Yuan', CZK:'Czech Koruna', DKK:'Danish Krone', EUR:'Euro', GBP:'British Pound', HKD:'Hong Kong Dollar', HUF:'Hungarian Forint', IDR:'Indonesian Rupiah', ILS:'Israeli Shekel', INR:'Indian Rupee', ISK:'Icelandic Krona', JPY:'Japanese Yen', KRW:'South Korean Won', MXN:'Mexican Peso', MYR:'Malaysian Ringgit', NOK:'Norwegian Krone', NZD:'New Zealand Dollar', PHP:'Philippine Peso', PLN:'Polish Zloty', RON:'Romanian Leu', SEK:'Swedish Krona', SGD:'Singapore Dollar', THB:'Thai Baht', TRY:'Turkish Lira', USD:'US Dollar', ZAR:'South African Rand' };
 const CATALOG = [];
-const add = (id, p, s, name, cat) => CATALOG.push({ id, p, s, name, cat });
+const add = (id, p, s, name, cat, ref) => CATALOG.push({ id, p, s, name, cat, ref });   // ref = OKX spot index used to align the price
 // Metals / commodities (Bitget market data, 24/5 perpetual prices tracking spot)
-add('XAUUSD', 'bg', 'XAUUSDT', 'Gold', 'Metals'); add('XAGUSD', 'bg', 'XAGUSDT', 'Silver', 'Metals');
+add('XAUUSD', 'bg', 'XAUUSDT', 'Gold', 'Metals', 'XAU-USD'); add('XAGUSD', 'bg', 'XAGUSDT', 'Silver', 'Metals', 'XAG-USD');
 add('XPTUSD', 'bg', 'XPTUSDT', 'Platinum', 'Metals'); add('XPDUSD', 'bg', 'XPDUSDT', 'Palladium', 'Metals');
 add('COPPER', 'bg', 'COPPERUSDT', 'Copper', 'Metals'); add('PAXGUSDT', 'bn', 'PAXGUSDT', 'Gold token (PAXG)', 'Metals');
 // Forex – live intraday
@@ -65,6 +65,7 @@ const store = {
 
 const S = {
   symbol: 'BTCUSDT',
+  adj: null,                       // futures-to-spot price shift in use (gold / silver), null when not aligned
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
@@ -612,6 +613,7 @@ async function loadMtf(force) {
     const mm = Object.assign({}, S.m); delete mm.src;                          // do not disturb the main chart's data source
     const data = await PROV[S.m.p].klines(mm, tf, 0, 500);
     if (key !== mtfKey()) return;
+    if (S.adj != null && S.m.ref) adjustBars(data, S.adj);
     MTF.data = data; MTF.key = key; MTF.trend = computeTrend(data, S.bcfg.pv); dirty = true;
   } catch { /* try again on the next tick */ } finally { MTF.loading = false; }
 }
@@ -1000,6 +1002,15 @@ async function load(first = false) {
     const data = await PROV[S.m.p].klines(S.m, S.tf);
     if (tok !== loadTok) return;
     if (!data.length) throw new Error('empty');
+    S.adj = null; stopSpot();
+    if (S.m.ref) {                                                        // gold / silver: align to the spot index
+      try {
+        const spot = await Promise.race([fetchSpot(S.m.ref), new Promise((_, rej) => setTimeout(() => rej(new Error('spot timeout')), 3000))]);
+        if (tok !== loadTok) return;
+        const raw = data[data.length - 1].close, a = raw - spot;
+        if (Math.abs(a) < raw * 0.03) { S.adj = a; adjustBars(data, a); }
+      } catch { /* no spot feed: keep the futures prices */ }
+    }
     S.data = data;
     store.set('symbol', S.symbol); store.set('tf', S.tf);
     if (!EMBED) history.replaceState(null, '', `#${S.symbol}/${S.tf}`);
@@ -1049,6 +1060,7 @@ async function loadMore() {
   try {
     const older = await PROV[S.m.p].klines(S.m, S.tf, S.data[0].time);
     if (tok !== loadTok) return;
+    if (S.adj != null) adjustBars(older, S.adj);
     if (!older.length) { noMore = true; return; }
     const r = ts.getVisibleLogicalRange();
     S.data = older.concat(S.data);
@@ -1059,8 +1071,35 @@ async function loadMore() {
 }
 ts.subscribeVisibleLogicalRangeChange(r => { if (r && r.from < 15) loadMore(); });
 
-function stopFeed() { clearTimeout(tickerT); if (stopLive) { stopLive(); stopLive = null; } }
-function startFeed() { stopLive = PROV[S.m.p].live(S.m, S.tf, onBar); }
+function stopFeed() { stopSpot(); clearTimeout(tickerT); if (stopLive) { stopLive(); stopLive = null; } }
+function startFeed() { stopLive = PROV[S.m.p].live(S.m, S.tf, onBar); if (S.adj != null) startSpot(S.m); }
+/* ---- Spot alignment (gold, silver) ----
+   The futures price runs a few dollars above / below the spot price that MT5 and TradingView show. We read the live spot index
+   (OKX XAU-USD / XAG-USD), shift the history by the measured difference so the chart stays continuous, and drive the live
+   candle and header price from the spot ticks. If the spot feed stops, the futures ticks (shifted by the same difference) are used. */
+const SPOT = { price: null, t: 0, stop: null };
+const spotFresh = () => SPOT.price != null && Date.now() - SPOT.t < 5000;
+function adjustBars(arr, a) { for (const b of arr) { b.open -= a; b.high -= a; b.low -= a; b.close -= a; } }
+async function fetchSpot(ref) {
+  const j = await staggered([() => getJSON(`${OKX}/api/v5/market/index-tickers?instId=${ref}`), () => getJSON(`${PX}/okx/api/v5/market/index-tickers?instId=${ref}`)], 1200);
+  const p = +j.data[0].idxPx; if (!(p > 0)) throw new Error('bad spot'); return p;
+}
+function stopSpot() { if (SPOT.stop) { SPOT.stop(); SPOT.stop = null; } SPOT.price = null; SPOT.t = 0; }
+function startSpot(m) {
+  stopSpot(); if (!m.ref) return;
+  let ws, dead = false, retry = 0, timer = 0, ping = 0, poll = 0;
+  const push = p => { if (dead || !(p > 0)) return; SPOT.price = p; SPOT.t = Date.now(); if (S.adj != null) onTick(p, 0); };
+  const open = () => {
+    const w = ws = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
+    w.onopen = () => { retry = 0; w.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'index-tickers', instId: m.ref }] })); clearInterval(ping); ping = setInterval(() => { try { w.send('ping'); } catch {} }, 20000); };
+    w.onmessage = ev => { if (ev.data === 'pong') return; let j; try { j = JSON.parse(ev.data); } catch { return; } if (j.data && j.data[0] && j.data[0].idxPx) push(+j.data[0].idxPx); };
+    w.onclose = w.onerror = () => { if (w._gone) return; w._gone = true; clearInterval(ping); if (!dead) timer = setTimeout(open, Math.min(15000, 1500 * ++retry)); };
+  };
+  try { open(); } catch {}
+  const tick = async () => { if (!spotFresh()) { try { push(await fetchSpot(m.ref)); } catch {} } if (!dead) poll = setTimeout(tick, 2000); };   // REST fallback while the stream is silent
+  poll = setTimeout(tick, 4000);
+  SPOT.stop = () => { dead = true; clearTimeout(timer); clearTimeout(poll); clearInterval(ping); try { ws.close(); } catch {} };
+}
 function onTick(price, tMs) {                     // every trade: move the last candle's close (and high / low) and the header price immediately
   const n = S.data.length; if (!n || !(price > 0)) return;
   const last = S.data[n - 1]; if (tMs && tMs / 1000 >= last.time + iv()) return;     // belongs to a candle that has not been announced yet
@@ -1070,8 +1109,16 @@ function onTick(price, tMs) {                     // every trade: move the last 
   scheduleInd(); updatePrice(price); if (!hoverBar) updateLegend();
 }
 function onBar(bar) {
-  if (bar.tick != null) return onTick(bar.tick, bar.t);
+  if (bar.tick != null) { if (S.adj != null && spotFresh()) return; return onTick(bar.tick - (S.adj || 0), bar.t); }   // aligned symbols follow the spot ticks
   if (!S.data.length) return;
+  if (S.adj != null) {
+    bar = { time: bar.time, open: bar.open - S.adj, high: bar.high - S.adj, low: bar.low - S.adj, close: bar.close - S.adj, volume: bar.volume };
+    const cur = S.data[S.data.length - 1];
+    if (spotFresh() && cur) {
+      if (bar.time === cur.time) { cur.volume = bar.volume; if (IS.vol) IS.vol.update(volPoint(cur)); return; }   // price comes from the spot ticks, only volume from the futures candle
+      if (bar.time > cur.time) { bar.close = SPOT.price; bar.high = Math.max(bar.high, SPOT.price); bar.low = Math.min(bar.low, SPOT.price); }
+    }
+  }
   const last = S.data[S.data.length - 1];
   if (bar.time === last.time) S.data[S.data.length - 1] = bar;
   else if (bar.time > last.time) S.data.push(bar);
@@ -1123,7 +1170,7 @@ function updateLegend() {
   const b = hoverBar || S.data[S.data.length - 1]; if (!b) return;
   const cls = b.close >= b.open ? 'up' : 'down';
   const chg = ((b.close - b.open) / b.open * 100);
-  $('#legend').innerHTML = `<b>${S.symbol} · ${S.tf}</b>` +
+  $('#legend').innerHTML = `<b>${S.symbol} · ${S.tf}</b>` + (S.adj != null ? `<span class="muted" title="Price aligned to the live spot index (OKX ${S.m.ref}), like MT5 / TradingView. The raw futures price runs ${fmtP(S.adj)} away from spot.">≈ spot</span>` : '') +
     `<span><span class="k">O</span><span class="${cls}">${fmtP(b.open)}</span></span>` +
     `<span><span class="k">H</span><span class="${cls}">${fmtP(b.high)}</span></span>` +
     `<span><span class="k">L</span><span class="${cls}">${fmtP(b.low)}</span></span>` +
