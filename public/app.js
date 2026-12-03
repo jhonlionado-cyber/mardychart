@@ -903,7 +903,7 @@ async function multiKlines(m, pk, keys, tf, endSec, limit) {
   }));
   m.src = lastWin[pk] = r.k; return r.d;
 }
-function pollLive(m, tf, cb, ms = 3500, until = () => false) {
+function pollLive(m, tf, cb, ms = 1500, until = () => false) {
   let dead = false, timer = 0;
   const tick = async () => { try { if (!until()) (await SRC[m.src].klines(m.s, tf, 0, 3)).forEach(cb); } catch {} if (!dead) timer = setTimeout(tick, ms); };
   timer = setTimeout(tick, ms / 2);
@@ -917,11 +917,16 @@ const PROV = {
     live(m, tf, cb) {
       if (m.src !== 'bn') return pollLive(m, tf, cb);
       let ws, dead = false, retry = 0, timer = 0, got = false, stopPoll = null;
-      const startPoll = () => { if (!stopPoll && !dead) stopPoll = pollLive(m, tf, cb, 4000, () => got); };
+      const startPoll = () => { if (!stopPoll && !dead) stopPoll = pollLive(m, tf, cb, 2000, () => got); };
       const open = () => {
-        ws = new WebSocket(WSBASE + m.s.toLowerCase() + '@kline_' + tf);
+        // candle stream (authoritative OHLC) + trade stream (every trade -> price moves tick by tick)
+        ws = new WebSocket(WSBASE.replace('/ws/', '/stream?streams=') + m.s.toLowerCase() + '@kline_' + tf + '/' + m.s.toLowerCase() + '@aggTrade');
         ws.onopen = () => { retry = 0; };
-        ws.onmessage = ev => { let j; try { j = JSON.parse(ev.data); } catch { return; } const k = j.k; if (k) { got = true; cb({ time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }); } };
+        ws.onmessage = ev => {
+          let j; try { j = JSON.parse(ev.data); } catch { return; } j = j.data || j; got = true;
+          if (j.e === 'aggTrade') cb({ tick: +j.p, t: j.T });
+          else if (j.k) { const k = j.k; cb({ time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c, volume: +k.v }); }
+        };
         ws.onclose = () => { if (dead) return; if (++retry >= 2) startPoll(); timer = setTimeout(open, Math.min(15000, 1500 * retry)); };
         ws.onerror = () => { try { ws.close(); } catch {} };
       };
@@ -934,7 +939,29 @@ const PROV = {
   bg: {
     tfs: ALL_TFS,
     klines: (m, tf, endSec, limit = 1000) => multiKlines(m, 'bg', ['bgf', 'bgfp', 'okxs', 'okxsp'], tf, endSec, limit),
-    live: (m, tf, cb) => pollLive(m, tf, cb),
+    live(m, tf, cb) {
+      if (m.src !== 'bgf') return pollLive(m, tf, cb);
+      let ws, dead = false, retry = 0, timer = 0, ping = 0, got = false, stopPoll = null;
+      const startPoll = () => { if (!stopPoll && !dead) stopPoll = pollLive(m, tf, cb, 1200, () => got); };
+      const open = () => {
+        const w = ws = new WebSocket('wss://ws.bitget.com/v2/ws/public');
+        w.onopen = () => {
+          retry = 0;
+          w.send(JSON.stringify({ op: 'subscribe', args: [{ instType: 'USDT-FUTURES', channel: 'candle' + BG_G[tf], instId: m.s }, { instType: 'USDT-FUTURES', channel: 'trade', instId: m.s }] }));
+          clearInterval(ping); ping = setInterval(() => { try { w.send('ping'); } catch {} }, 25000);
+        };
+        w.onmessage = ev => {
+          if (ev.data === 'pong') return; let j; try { j = JSON.parse(ev.data); } catch { return; }
+          if (!j.arg || !j.data) return; got = true;
+          if (j.arg.channel === 'trade') { const t = j.data[j.data.length - 1]; if (t) cb({ tick: +t.price, t: +t.ts }); }
+          else j.data.forEach(k => cb({ time: Math.floor(+k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+        };
+        w.onclose = w.onerror = () => { if (w._gone) return; w._gone = true; clearInterval(ping); if (dead) return; if (++retry >= 2) startPoll(); timer = setTimeout(open, Math.min(15000, 1500 * retry)); };
+      };
+      try { open(); } catch { startPoll(); }
+      const guard = setTimeout(() => { if (!got) startPoll(); }, 8000);       // websocket blocked / silent -> fast polling
+      return () => { dead = true; clearTimeout(timer); clearTimeout(guard); clearInterval(ping); if (stopPoll) stopPoll(); try { ws.close(); } catch {} };
+    },
     ticker: m => SRC[m.src || 'bgf'].ticker(m.s),
   },
   fx: {
@@ -982,7 +1009,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; S.sigResSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
+    shownPrice = null; S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; S.sigResSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker(); MTF.warned = false; loadMtf(true);
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -1034,7 +1061,16 @@ ts.subscribeVisibleLogicalRangeChange(r => { if (r && r.from < 15) loadMore(); }
 
 function stopFeed() { clearTimeout(tickerT); if (stopLive) { stopLive(); stopLive = null; } }
 function startFeed() { stopLive = PROV[S.m.p].live(S.m, S.tf, onBar); }
+function onTick(price, tMs) {                     // every trade: move the last candle's close (and high / low) and the header price immediately
+  const n = S.data.length; if (!n || !(price > 0)) return;
+  const last = S.data[n - 1]; if (tMs && tMs / 1000 >= last.time + iv()) return;     // belongs to a candle that has not been announced yet
+  if (price === last.close) return;
+  last.close = price; if (price > last.high) last.high = price; if (price < last.low) last.low = price;
+  candle.update({ time: last.time, open: last.open, high: last.high, low: last.low, close: last.close });
+  scheduleInd(); updatePrice(price); if (!hoverBar) updateLegend();
+}
 function onBar(bar) {
+  if (bar.tick != null) return onTick(bar.tick, bar.t);
   if (!S.data.length) return;
   const last = S.data[S.data.length - 1];
   if (bar.time === last.time) S.data[S.data.length - 1] = bar;
@@ -1051,7 +1087,7 @@ function onBar(bar) {
 let tickerT = 0, t24 = null;
 async function loadTicker() {
   clearTimeout(tickerT); const tok = loadTok;
-  try { const t = await PROV[S.m.p].ticker(S.m); if (tok !== loadTok) return; t24 = t; } catch { if (tok !== loadTok) return; t24 = null; }
+  try { const t = await PROV[S.m.p].ticker(S.m); if (tok !== loadTok) return; if (t && S.data.length && t.chg > -99) t.base = S.data[S.data.length - 1].close / (1 + t.chg / 100); t24 = t; } catch { if (tok !== loadTok) return; t24 = null; }
   renderTicker();
   tickerT = setTimeout(loadTicker, 30000);
 }
@@ -1067,7 +1103,16 @@ function renderTicker() {
   el.textContent = `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`; el.className = 'tk-chg ' + (ch >= 0 ? 'up' : 'down');
   pe.className = 'tk-price ' + (ch >= 0 ? 'up' : 'down'); $('#ticker').title = tip;
 }
-function updatePrice(p) { $('#tk-price').textContent = fmtP(p); }
+let shownPrice = null;
+function updatePrice(p) {
+  const el = $('#tk-price'); el.textContent = fmtP(p);
+  if (shownPrice != null && p !== shownPrice) { el.classList.remove('tk-up', 'tk-dn'); void el.offsetWidth; el.classList.add(p > shownPrice ? 'tk-up' : 'tk-dn'); }
+  shownPrice = p;
+  if (S.m.p !== 'fx' && t24 && t24.base) {                            // 24h change follows the live price
+    const ch = (p / t24.base - 1) * 100, c = $('#tk-chg');
+    c.textContent = `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`; c.className = 'tk-chg ' + (ch >= 0 ? 'up' : 'down');
+  }
+}
 
 /* ======================================================================
    Legend (OHLC)
