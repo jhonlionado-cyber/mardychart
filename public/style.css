@@ -230,3 +230,22 @@ html.embed #top{min-height:42px;padding:4px 8px;gap:8px}
 #sig-banner .sg-levels i{font-style:normal}
 #sig-banner .sg-levels .dn{color:#ff8a80}
 #sig-banner .sg-levels .up{color:#69f0ae}
+
+/* ---------- users online ---------- */
+#btn-online{gap:7px}
+#btn-online[hidden]{display:none}
+#btn-online b{font-variant-numeric:tabular-nums}
+.ol-dot{width:9px;height:9px;border-radius:50%;background:#00e676;box-shadow:0 0 0 0 rgba(0,230,118,.6);animation:oldot 1.8s infinite;flex:none}
+@keyframes oldot{0%{box-shadow:0 0 0 0 rgba(0,230,118,.55)}70%{box-shadow:0 0 0 7px rgba(0,230,118,0)}100%{box-shadow:0 0 0 0 rgba(0,230,118,0)}}
+#online-panel{position:fixed;right:10px;top:56px;z-index:90;width:340px;max-width:calc(100vw - 20px);max-height:calc(100vh - 70px);overflow-y:auto;background:var(--panel2);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:12px}
+#online-panel[hidden]{display:none}
+.ol-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;font-size:15px}
+.ol-row{display:grid;grid-template-columns:26px 1fr 70px 28px;gap:8px;align-items:center;padding:5px 4px;border-radius:6px}
+.ol-row.me{background:var(--hover)}
+.ol-flag{font-size:18px;text-align:center}
+.ol-name small{color:var(--muted)}
+.ol-bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.ol-bar i{display:block;height:100%;background:#2962ff}
+.ol-row b{text-align:right;font-variant-numeric:tabular-nums}
+.ol-foot{margin-top:10px;color:var(--muted);font-size:11.5px}
+@media (max-width:760px){#btn-online .lbl{display:none}#online-panel{left:8px;right:8px;top:auto;bottom:8px;width:auto;max-height:70vh}}
