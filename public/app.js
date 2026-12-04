@@ -71,7 +71,7 @@ const S = {
   tf: '1h',
   data: [],
   theme: store.get('theme', matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'),
-  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, brk: false, tl: false, liq: false, ob: false, weak: false, vp: false, sig: false, mtf: true }, store.get('ind', {})),
+  ind: Object.assign({ sma20: false, ema50: true, ema200: false, bb: false, vol: true, rsi: false, macd: false, stoch: false, zz: false, scalp: false, btl: true, liq: false, ob: false, weak: false, vp: false, sig: false, mtf: true }, store.get('ind', {})),
   cfg: Object.assign({ slo: 2, shi: 98, zzd: 10, zzv: 5, zzb: 3 }, store.get('cfg', {})),
   mtf: Object.assign({ tf: '4h', trend: true, hl: true, all: false, mode: 'own' }, store.get('mtf', {})),   // higher-timeframe overlay: which timeframe, show its trend lines, show previous-candle high/low
   sgc: Object.assign({ kl: 7, ks: 3, ds: 3, lo: 12, hi: 93, ml: 7, look: 3, needMom: true, sound: true, notify: false, slLook: 5, slBuf: 0.25, slMin: 0.8, rr: 2, showN: 1, showBoxes: false }, store.get('sgc', {})),   // signal: stochastic %K length / smoothing / %D, oversold, overbought, momentum length, zone lookback
@@ -337,45 +337,6 @@ function computeScalp(d, c) {
   return { eF, eS, trades, markers, lines, st, wins, losses, sumWin, sumLoss, total,
     wr: total ? 100 * wins / total : null, avgWin: wins ? sumWin / wins : null, avgLoss: losses ? sumLoss / losses : null,
     expect: total ? (sumWin - sumLoss) / total : null, pf: sumLoss > 0 ? sumWin / sumLoss : null };
-}
-// Breakout lines: horizontal support / resistance from confirmed swing points; a candle CLOSING through a line is a breakout.
-// Weak candle = small body (< wk x ATR) or body under half of its range (long wicks) -> the weak ones are flagged separately.
-function computeBreakouts(d, c) {
-  const n = d.length, A = atr(d, 14), L = c.pv, end = S.m.p === 'fx' ? n : n - 1;
-  const act = [], done = [], marks = [];
-  for (let i = 1; i < end; i++) {
-    const p = i - L;
-    if (p >= L) {                                    // swing point at p is confirmed once L more bars have printed
-      let isH = true, isL = true;
-      for (let j = 1; j <= L; j++) {
-        if (d[p].high <= d[p - j].high || d[p].high < d[p + j].high) isH = false;
-        if (d[p].low >= d[p - j].low || d[p].low > d[p + j].low) isL = false;
-      }
-      if (isH) act.push({ i: p, p: d[p].high, type: 'res' });
-      if (isL) act.push({ i: p, p: d[p].low, type: 'sup' });
-    }
-    const b = d[i], body = Math.abs(b.close - b.open), rng = b.high - b.low || 1e-9;
-    let mark = null;
-    for (let k = act.length - 1; k >= 0; k--) {
-      const lv = act[k], up = lv.type === 'res' && b.close > lv.p, dn = lv.type === 'sup' && b.close < lv.p;
-      if (!up && !dn) continue;
-      const dir = up ? 1 : -1, weak = A[i] != null && (body < c.wk * A[i] || body / rng < 0.5);
-      done.push({ i: lv.i, bi: i, p: lv.p, dir, weak }); act.splice(k, 1);
-      if (!mark) mark = { i, dir, weak, p: lv.p };
-    }
-    if (mark) marks.push(mark);
-  }
-  const recent = marks.slice(-8), keep = new Set(recent.map(m => m.i));
-  const res = act.filter(a => a.type === 'res').slice(-c.maxLines), sup = act.filter(a => a.type === 'sup').slice(-c.maxLines);
-  const lines = [];
-  for (const a of res.concat(sup)) lines.push({ t1: d[a.i].time, t2: null, p: a.p, col: a.type === 'res' ? '#c9a24a' : '#5b9bd5', w: 1, dash: true });
-  for (const x of done) if (keep.has(x.bi)) lines.push({ t1: d[x.i].time, t2: d[x.bi].time, p: x.p, col: x.dir > 0 ? UP : DOWN, w: x.weak ? 1.5 : 2.2, dash: x.weak });
-  const shown = marks.filter(m => c.showWeak || !m.weak).slice(-12);
-  const mk = shown.map(m => ({
-    time: d[m.i].time, position: m.dir > 0 ? 'belowBar' : 'aboveBar', color: (m.dir > 0 ? UP : DOWN) + (m.weak ? '99' : ''),
-    shape: m.weak ? 'circle' : (m.dir > 0 ? 'arrowUp' : 'arrowDown'), text: m.weak ? 'weak' : 'BO',
-  }));
-  return { lines, markers: mk, marks, last: marks[marks.length - 1] || null, end };
 }
 /* ======================================================================
    Smart-money tools: liquidity, order blocks, weak buyer / seller, volume profile
@@ -667,6 +628,210 @@ function drawMtf() {
   }
   if (S.mtf.trend && MTF.trend) drawTrendOn(MTF.trend, H, { w: 2.6, wBroken: 3, res: '#ffb74d', sup: '#4fc3f7', label: lab });
 }
+/* ======================================================================
+   BTL + FBO + Boxes (merged): pivot trendline breakouts, false breakouts (SFP), breakout boxes and confirmed BUY / SELL
+   Port of "Pivot Trendlines with Breaks" (HoanGhetti), "False Breakouts" (TradingFinder) and "Breakout Boxes" (ChartPrime)
+   with the confluence rules of the "Confirmed Buy/Sell Labels" inputs.
+   ====================================================================== */
+const BTL_FIELDS = [
+  ['h', 'Trendline breakout'],
+  ['tOn', 'Show trendline breakouts', 'chk'], ['pLen', 'Pivot length', 'num', 1, 1], ['pType', 'Pivot type', 'sel', ['Normal', 'Fast']],
+  ['repaint', 'Repainting (use the forming candle)', 'chk'], ['targets', 'Target levels', 'chk'], ['extend', 'Extend', 'sel', ['none', 'right', 'left', 'both']],
+  ['h', 'False breakout (SFP)'],
+  ['fOn', 'Show false breakouts', 'chk'], ['swing', 'Swing period', 'num', 1, 1], ['maxMethod', 'Max swing back method', 'sel', ['All', 'Custom']], ['maxBack', 'Max swing back', 'num', 1, 1],
+  ['back', 'Back to break-even period', 'num', 1, 1], ['sfpType', 'SFP type', 'sel', ['All', 'Real SFP', 'Considerable SFP']], ['showH', 'Show high SFP', 'chk'], ['showL', 'Show low SFP', 'chk'],
+  ['h', 'Breakout boxes'],
+  ['bOn', 'Show breakout boxes', 'chk'], ['bpLen', 'Pivot detection length', 'num', 1, 1], ['wUp', 'Upper box width', 'num', 1, 1], ['wDn', 'Lower box width', 'num', 1, 1], ['volLook', 'Volume lookback bars', 'num', 50, 1],
+  ['h', 'Confirmed Buy / Sell'],
+  ['sOn', 'Show BUY / SELL labels', 'chk'], ['quality', 'Signal quality', 'sel', ['Strong', 'Any Signal']], ['nextCandle', 'Alert on new candle after confirmation', 'chk'],
+  ['look', 'Confluence lookback bars', 'num', 0, 1], ['minConf', 'Minimum confirmations (1-3)', 'num', 1, 1], ['side', 'Require close above / below break line', 'chk'],
+  ['emaOn', 'Require EMA direction', 'chk'], ['emaLen', 'EMA length', 'num', 1, 1], ['candleOn', 'Require strong candle body', 'chk'], ['minBody', 'Minimum body (x ATR)', 'num', 0, 0.05],
+  ['size', 'Label size', 'sel', ['Tiny', 'Small', 'Normal']],
+];
+const BTL_DEF = { tOn: true, pLen: 20, pType: 'Normal', repaint: true, targets: false, extend: 'none',
+  fOn: true, swing: 50, maxMethod: 'All', maxBack: 100, back: 4, sfpType: 'Considerable SFP', showH: true, showL: true,
+  bOn: true, bpLen: 5, wUp: 5, wDn: 5, volLook: 500,
+  sOn: true, quality: 'Strong', nextCandle: true, look: 3, minConf: 2, side: true, emaOn: true, emaLen: 50, candleOn: true, minBody: 0.15, size: 'Small' };
+
+function btlPivots(d, left, right) {                     // pivot highs / lows (Pine ta.pivothigh / ta.pivotlow), known `right` bars later
+  const hi = [], lo = [];
+  for (let p = left; p < d.length - right; p++) {
+    let H = true, L = true;
+    for (let j = 1; j <= left; j++) { if (d[p].high <= d[p - j].high) H = false; if (d[p].low >= d[p - j].low) L = false; }
+    for (let j = 1; j <= right; j++) { if (d[p].high < d[p + j].high) H = false; if (d[p].low > d[p + j].low) L = false; }
+    if (H) hi.push({ i: p, p: d[p].high, conf: p + right });
+    if (L) lo.push({ i: p, p: d[p].low, conf: p + right });
+  }
+  return { hi, lo };
+}
+function btlTrend(d, c, end) {
+  const cl = d.map(b => b.close), P = btlPivots(d, c.pType === 'Fast' ? 1 : c.pLen, c.pLen), all = [], marks = [];
+  for (const [kind, piv] of [['sup', P.lo], ['res', P.hi]]) {
+    let active = null, pi = 0;
+    for (let i = 1; i < end; i++) {
+      while (pi < piv.length && piv[pi].conf <= i) {                 // a new pivot is confirmed on this bar
+        const cur = piv[pi], prev = pi > 0 ? piv[pi - 1] : null; pi++;
+        if (!prev || !(kind === 'sup' ? cur.p > prev.p : cur.p < prev.p)) continue;      // rising lows -> support line, falling highs -> resistance line
+        const slope = (cur.p - prev.p) / (cur.i - prev.i); let ok = true;
+        for (let j = prev.i; j <= i; j++) { const v = prev.p + slope * (j - prev.i); if (kind === 'sup' ? cl[j] < v : cl[j] > v) { ok = false; break; } }
+        if (!ok) continue;                                           // strict mode: price must not have closed through the line
+        if (active && active.endI == null) active.replaced = true;
+        active = { kind, i1: prev.i, p1: prev.p, i2: cur.i, p2: cur.p, start: i, endI: null, dir: 0, replaced: false }; all.push(active);
+      }
+      if (active && active.endI == null) {
+        const v = active.p1 + (active.p2 - active.p1) / (active.i2 - active.i1) * (i - active.i1);
+        if (kind === 'sup' ? cl[i] < v : cl[i] > v) {
+          active.endI = i; active.dir = kind === 'sup' ? -1 : 1;
+          let hh = -Infinity, ll = Infinity; for (let j = active.i1; j <= i; j++) { hh = Math.max(hh, d[j].high); ll = Math.min(ll, d[j].low); }
+          active.target = active.dir > 0 ? v + (hh - ll) : v - (hh - ll);
+          marks.push({ i, dir: active.dir, src: 'T', level: v });
+        }
+      }
+    }
+  }
+  const lines = all.filter(l => !l.replaced);
+  const brokenS = lines.filter(l => l.endI != null && l.kind === 'sup').slice(-5), brokenR = lines.filter(l => l.endI != null && l.kind === 'res').slice(-5);
+  const act = lines.filter(l => l.endI == null);
+  return { lines: act.concat(brokenS, brokenR), marks };
+}
+function btlFBO(d, c, end) {
+  const P = btlPivots(d, c.swing, c.swing), out = [];
+  for (const [kind, piv] of [['H', P.hi], ['L', P.lo]]) {
+    for (const s of piv) {
+      let j = -1;
+      for (let k = s.conf + 1; k < end; k++) if (kind === 'H' ? d[k].high > s.p : d[k].low < s.p) { j = k; break; }
+      if (j < 0) continue;
+      if (c.maxMethod === 'Custom' && j - s.i > c.maxBack) continue;
+      const real = kind === 'H' ? d[j].close < s.p : d[j].close > s.p;
+      let at = -1, type = '';
+      if (real) { at = j; type = 'Real'; }
+      else for (let k = j + 1; k <= Math.min(j + c.back, end - 1); k++) if (kind === 'H' ? d[k].close < s.p : d[k].close > s.p) { at = k; type = 'Considerable'; break; }
+      if (at < 0) continue;
+      if (c.sfpType === 'Real SFP' && type !== 'Real') continue;
+      if (c.sfpType === 'Considerable SFP' && type !== 'Considerable') continue;
+      out.push({ kind, level: s.p, i1: s.i, ib: j, i: at, type, dir: kind === 'H' ? -1 : 1, src: 'F' });
+    }
+  }
+  out.sort((a, b) => a.i - b.i);
+  return out;
+}
+function btlBoxes(d, c, end) {
+  const A = atr(d, 14), n = d.length, boxes = [];
+  const act = { up: [], dn: [] };
+  for (let i = 1; i < end; i++) {
+    const p = i - c.bpLen, sw = swingAt(d, p, c.bpLen);
+    if (A[i] != null) {
+      if (sw.H) { const t = c.wUp / 10 * A[i], b = { side: 'up', i1: p, top: d[p].high + t / 2, bot: d[p].high - t / 2, ib: null, dir: 0 }; act.up.push(b); boxes.push(b); }
+      if (sw.L) { const t = c.wDn / 10 * A[i], b = { side: 'dn', i1: p, top: d[p].low + t / 2, bot: d[p].low - t / 2, ib: null, dir: 0 }; act.dn.push(b); boxes.push(b); }
+    }
+    for (const side of ['up', 'dn']) for (let k = act[side].length - 1; k >= 0; k--) {
+      const b = act[side][k];
+      if (side === 'up' ? d[i].close > b.top : d[i].close < b.bot) {            // upper box broken up = bullish, lower box broken down = bearish
+        b.ib = i; b.dir = side === 'up' ? 1 : -1;
+        let buy = 0, sell = 0; for (let j = b.i1; j <= i; j++) { const v = d[j].volume > 0 ? d[j].volume : 1; if (d[j].close >= d[j].open) buy += v; else sell += v; }
+        b.buy = buy; b.sell = sell; act[side].splice(k, 1);
+      }
+    }
+  }
+  const marks = boxes.filter(b => b.ib != null).map(b => ({ i: b.ib, dir: b.dir, src: 'B', level: b.dir > 0 ? b.top : b.bot }));
+  const open = ['up', 'dn'].flatMap(sd => boxes.filter(b => b.side === sd && b.ib == null).slice(-2)), done = boxes.filter(b => b.ib != null).slice(-6);
+  return { boxes: done.concat(open), marks };
+}
+function computeBTL(d, c) {
+  const n = d.length, end = c.repaint && S.m.p !== 'fx' ? n : (S.m.p === 'fx' ? n : n - 1);
+  const T = c.tOn ? btlTrend(d, c, end) : { lines: [], marks: [] }, F = c.fOn ? btlFBO(d, c, end) : [], B = c.bOn ? btlBoxes(d, c, end) : { boxes: [], marks: [] };
+  // ---- confluence: >= minConf different kinds of breakout / false-breakout inside the lookback window, then the quality filters ----
+  const events = T.marks.concat(F.map(f => ({ i: f.i, dir: f.dir, src: 'F', level: f.level })), B.marks).sort((a, b) => a.i - b.i);
+  const A = atr(d, 14), E = ema(d.map(b => b.close), c.emaLen), sigs = [];
+  let lastSig = { 1: -1e9, '-1': -1e9 };
+  for (let i = 1; i < end; i++) {
+    if (!events.some(e => e.i === i)) continue;
+    for (const dir of [1, -1]) {
+      const win = events.filter(e => e.dir === dir && e.i <= i && e.i >= i - c.look), kinds = new Set(win.map(e => e.src));
+      if (kinds.size < c.minConf || !win.some(e => e.i === i) || i - lastSig[dir] <= c.look) continue;
+      const b = d[i], lvl = win[win.length - 1].level, body = Math.abs(b.close - b.open);
+      if (c.quality === 'Strong') {
+        if (c.side && !(dir > 0 ? b.close > lvl : b.close < lvl)) continue;
+        if (c.emaOn && E[i] != null && !(dir > 0 ? b.close > E[i] : b.close < E[i])) continue;
+        if (c.candleOn && A[i] != null && !(body >= c.minBody * A[i] && (dir > 0 ? b.close > b.open : b.close < b.open))) continue;
+      }
+      sigs.push({ i, dir, kinds: [...kinds] }); lastSig[dir] = i;
+    }
+  }
+  const sz = { Tiny: 0.6, Small: 1, Normal: 1.5 }[c.size] || 1;
+  const markers = c.sOn ? sigs.slice(-20).map(s => ({ time: d[s.i].time, position: s.dir > 0 ? 'belowBar' : 'aboveBar', color: s.dir > 0 ? '#00e676' : '#ff1744', shape: s.dir > 0 ? 'arrowUp' : 'arrowDown', text: s.dir > 0 ? 'BUY' : 'SELL', size: sz })) : [];
+  return { T, F, B, sigs, markers, end };
+}
+
+// ---- drawing ----
+function drawBTL() {
+  const g = S.btl; if (!g || !S.ind.btl) return; const d = S.data, c = S.btc;
+  ctx.save();
+  // boxes (behind the lines)
+  for (const b of g.B.boxes) {
+    if (!d[b.i1]) continue;
+    const x1 = t2x(d[b.i1].time), x2 = b.ib != null ? t2x(d[b.ib].time) : cw, yT = p2y(b.top), yB = p2y(b.bot); if (x1 == null || x2 == null || yT == null || yB == null) continue;
+    const rgb = b.side === 'up' ? '206,28,123' : '30,216,126', h = Math.abs(yB - yT);
+    ctx.fillStyle = `rgba(${rgb},${b.ib != null ? 0.20 : 0.10})`; ctx.fillRect(Math.max(x1, 0), Math.min(yT, yB), x2 - Math.max(x1, 0), h);
+    ctx.strokeStyle = `rgba(${rgb},.9)`; ctx.lineWidth = 1; ctx.setLineDash(b.ib != null ? [] : [4, 3]); ctx.strokeRect(Math.max(x1, 0), Math.min(yT, yB), x2 - Math.max(x1, 0), h); ctx.setLineDash([]);
+    if (b.ib != null && x2 > 0) {                                         // buy / sell volume split of the bars inside the box
+      const tot = b.buy + b.sell || 1, bw = Math.max(0, x2 - Math.max(x1, 0)), bh = Math.max(3, Math.min(h * 0.35, 8)), y0 = Math.min(yT, yB) + h / 2 - bh / 2;
+      ctx.fillStyle = 'rgba(0,230,118,.85)'; ctx.fillRect(Math.max(x1, 0), y0, bw * b.buy / tot, bh);
+      ctx.fillStyle = 'rgba(255,23,68,.85)'; ctx.fillRect(Math.max(x1, 0) + bw * b.buy / tot, y0, bw * b.sell / tot, bh);
+      if (bw > 70) { ctx.fillStyle = '#fff'; ctx.font = '10.5px system-ui,sans-serif'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left'; ctx.fillText(`B ${Math.round(b.buy / tot * 100)}% · S ${Math.round(b.sell / tot * 100)}%`, Math.max(x1, 0) + 3, y0 - 1); }
+    }
+  }
+  // trendlines
+  for (const ln of g.T.lines) {
+    if (!d[ln.i1] || !d[ln.i2]) continue;
+    const x1 = t2x(d[ln.i1].time), y1 = p2y(ln.p1), x2 = t2x(d[ln.i2].time), y2 = p2y(ln.p2); if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+    const slopeAt = i => ln.p1 + (ln.p2 - ln.p1) / (ln.i2 - ln.i1) * (i - ln.i1);
+    const col = ln.endI == null ? (ln.kind === 'sup' ? '#ff1744' : '#00c853') : (ln.dir < 0 ? '#ff1744' : '#00e676');   // support = bear colour, resistance = bull colour
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([]);
+    if (ln.endI != null) {                                              // broken: anchor -> break
+      const xe = t2x(d[ln.endI].time), ye = p2y(slopeAt(ln.endI)); if (xe == null || ye == null) continue;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xe, ye); ctx.stroke();
+      ctx.fillStyle = col; ctx.beginPath(); ctx.arc(xe, ye, 4, 0, 6.283); ctx.fill();
+      if (c.targets && ln.target != null) { const xt = t2x(d[ln.endI].time + 30 * iv()), yt = p2y(ln.target); if (xt != null && yt != null) { ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(xe, yt); ctx.lineTo(xt, yt); ctx.stroke(); ctx.setLineDash([]); tag('Target ' + fmtP(ln.target), xt + 4, yt, col); } }
+    } else {                                                            // active: anchors, then projected dotted line (to the last bar, or further with Extend)
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      const lastI = S.data.length - 1, xl = t2x(d[lastI].time), yl = p2y(slopeAt(lastI));
+      ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(x2, y2);
+      if (c.extend === 'right' || c.extend === 'both') { const e = extendRay({ x: x1, y: y1 }, { x: x2, y: y2 }); ctx.lineTo(e.x, e.y); } else if (xl != null && yl != null) ctx.lineTo(xl, yl);
+      ctx.stroke();
+      if (c.extend === 'left' || c.extend === 'both') { const e = extendRay({ x: x2, y: y2 }, { x: x1, y: y1 }); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(e.x, e.y); ctx.stroke(); }
+      ctx.setLineDash([]);
+    }
+    ctx.fillStyle = col; for (const [x, y] of [[x1, y1], [x2, y2]]) { ctx.beginPath(); ctx.arc(x, y, 3, 0, 6.283); ctx.fill(); }
+  }
+  // false breakouts (SFP)
+  if (c.fOn) for (const f of g.F.slice(-10)) {
+    if ((f.kind === 'H' && !c.showH) || (f.kind === 'L' && !c.showL) || !d[f.i1]) continue;
+    const x1 = t2x(d[f.i1].time), x2 = t2x(d[f.i].time), y = p2y(f.level); if (x1 == null || x2 == null || y == null) continue;
+    ctx.strokeStyle = f.kind === 'H' ? 'rgba(185,0,0,.75)' : 'rgba(6,146,6,.7)'; ctx.lineWidth = 1.6; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(Math.max(x1, 0), y); ctx.lineTo(x2, y); ctx.stroke();
+    tag(f.kind === 'H' ? 'SFP High' : 'SFP Low', x2, y + (f.kind === 'H' ? -12 : 12), f.kind === 'H' ? '#870505' : '#014f07');
+  }
+  ctx.restore();
+}
+function fireBTL(s) {
+  const b = S.data[s.i], buy = s.dir > 0, el = $('#sig-banner'); if (!el) return;
+  const names = { T: 'Trendline break', F: 'False breakout', B: 'Breakout box' };
+  el.className = buy ? 'buy' : 'sell';
+  el.innerHTML = `<div><b>${buy ? '▲ BUY' : '▼ SELL'}</b> confirmed · ${S.symbol} ${S.tf}<span class="sg-levels">Price ${fmtP(b.close)}</span><small>${s.kinds.map(k => names[k]).join(' + ')} · BTL + FBO + Boxes</small></div><button aria-label="Dismiss">✕</button>`;
+  el.hidden = false; clearTimeout(sigTimer); sigTimer = setTimeout(() => { el.hidden = true; }, 10 * 60000);
+  beepSig(buy);
+  if (S.sgc.notify && window.Notification && Notification.permission === 'granted') { try { new Notification(`${buy ? 'BUY' : 'SELL'} confirmed ${S.symbol} ${S.tf}`, { body: `${fmtP(b.close)} · ${s.kinds.map(k => names[k]).join(' + ')}` }); } catch {} }
+}
+function notifyBTL(g) {
+  const n = S.data.length, tgt = S.btc.nextCandle ? (S.m.p === 'fx' ? n - 1 : n - 2) : g.end - 1;      // alert on the candle after confirmation (closed candle) or right away
+  const s = g.sigs[g.sigs.length - 1], key = s && s.i === tgt ? S.symbol + S.tf + S.data[s.i].time + s.dir : null;
+  if (S.btlSeen === undefined) { S.btlSeen = key; return; }
+  if (key && key !== S.btlSeen) { S.btlSeen = key; fireBTL(s); }
+}
+
+S.btc = Object.assign({}, BTL_DEF, store.get('btc', {}));
+
 function bbands(c, n = 20, m = 2) {
   const mid = sma(c, n), up = [], lo = [];
   for (let i = 0; i < c.length; i++) {
@@ -796,15 +961,14 @@ function fillIndicators() {
     IS.scalp[0].setData(pts(sc.eF)); IS.scalp[1].setData(pts(sc.eS));
     mk.push(...sc.markers); renderScalpUI(sc); notifyScalp(sc);
   } else { S.sc = null; hideScalpUI(); }
-  if (S.ind.brk) { const br = S.brk = computeBreakouts(d, S.bcfg); mk.push(...br.markers); notifyBrk(br); dirty = true; } else S.brk = null;
-  if (S.ind.tl) { const tl = S.tl = computeTrend(d, S.bcfg.pv); mk.push(...tl.markers); notifyTl(tl); dirty = true; } else S.tl = null;
+  if (S.ind.btl) { const g = S.btl = computeBTL(d, S.btc); mk.push(...g.markers); notifyBTL(g); dirty = true; } else S.btl = null;
   if (S.ind.mtf) loadMtf(false); else { MTF.data = MTF.trend = null; }
   if (IS.sig) {
     const g = S.sg = computeSig(d, S.sgc);
     IS.sig[0].setData(pts(g.K)); IS.sig[1].setData(pts(g.D)); IS.sig[2].setData(pts(g.M));
     mk.push(...g.markers); notifySig(g);
   } else S.sg = null;
-  if (S.ind.liq) { const q = S.liq = computeLiquidity(d, S.bcfg.pv, S.mcfg.tol); mk.push(...q.markers); } else S.liq = null;
+  if (S.ind.liq) S.liq = computeLiquidity(d, S.bcfg.pv, S.mcfg.tol); else S.liq = null;
   if (S.ind.ob) S.ob = computeOB(d, S.mcfg, S.bcfg.pv); else S.ob = null;
   if (S.ind.weak) { const w = S.weak = computeWeak(d, S.bcfg.pv); mk.push(...w.markers); } else S.weak = null;
   S.vpKey = null; dirty = true;
@@ -1023,7 +1187,7 @@ async function load(first = false) {
     candle.setData(S.data);
     fillIndicators();
     fitView();
-    shownPrice = null; S.scSeen = undefined; S.brkSeen = undefined; S.tlSeen = undefined; S.sigSeen = undefined; S.sigResSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
+    shownPrice = null; S.scSeen = undefined; S.btlSeen = undefined; S.sigSeen = undefined; S.sigResSeen = undefined; loadDrawings(); updateLegend(); dirty = true;
     startFeed(); loadTicker(); MTF.warned = false; loadMtf(true);
     $('#symbol').value = S.symbol;
     if (S.m.p === 'fx') toast('Daily ECB reference rates – intraday data isn’t available for this pair');
@@ -1318,7 +1482,7 @@ function renderInner() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cw, ch);
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip();
-  drawVP(); drawMtf(); drawSigBoxes(); drawOB(); drawLiq(); drawNewsLines(); drawBrkLines(); drawTrendLines(); drawScalpLines();
+  drawVP(); drawMtf(); drawSigBoxes(); drawOB(); drawLiq(); drawNewsLines(); drawBTL(); drawScalpLines();
   for (const d of S.drawings) drawShape(d, d.id === S.selected);
   if (creating) drawShape(creating.d, true, true);
   ctx.restore();
@@ -1657,17 +1821,6 @@ function renderScalpUI(sc) {
 }
 function hideScalpUI() { $('#sc-stats').hidden = $('#sc-sess').hidden = true; }
 function placeScalpUI() { for (const el of [$('#sc-stats'), $('#sc-sess')]) if (!el.hidden) el.style.top = Math.max(40, ch - el.offsetHeight - 8) + 'px'; }
-function drawBrkLines() {
-  const L = S.brk && S.brk.lines; if (!L || !S.ind.brk) return;
-  ctx.save();
-  for (const l of L) {
-    const x1 = t2x(l.t1), x2 = l.t2 == null ? cw : t2x(l.t2), y = p2y(l.p); if (x1 == null || x2 == null || y == null) continue;
-    ctx.strokeStyle = l.col; ctx.lineWidth = l.w; ctx.setLineDash(l.dash ? [6, 5] : []);
-    ctx.beginPath(); ctx.moveTo(Math.max(x1, -5), y); ctx.lineTo(x2, y); ctx.stroke();
-  }
-  ctx.restore();
-}
-function drawTrendLines() { if (S.tl && S.ind.tl) drawTrendOn(S.tl, S.data, {}); }
 function drawTrendOn(T, d, o) {
   ctx.save(); ctx.lineCap = 'round';
   for (const ln of T.lines) {
@@ -1685,16 +1838,6 @@ function drawTrendOn(T, d, o) {
     if (o.label && x2 > 0 && x2 < cw) tag(o.label + (ln.kind === 'res' ? ' trend R' : ' trend S') + (ln.endI == null ? '' : ln.dir > 0 ? ' ↑' : ' ↓'), x2 + 8, y2 + (ln.kind === 'res' ? -12 : 12), ctx.strokeStyle);
   }
   ctx.restore();
-}
-function notifyTl(tl) {
-  const m = tl.last, key = m && m.i === tl.end - 1 ? S.symbol + S.tf + S.data[m.i].time : null;
-  if (S.tlSeen === undefined) { S.tlSeen = key; return; }
-  if (key && key !== S.tlSeen) { S.tlSeen = key; toast(`Trend line ${m.dir > 0 ? 'breakout UP (green)' : 'breakdown (red)'} ${S.symbol} ${S.tf}`); }
-}
-function notifyBrk(br) {                         // toast when a breakout prints on the newest closed candle
-  const m = br.last, key = m && m.i === br.end - 1 ? S.symbol + S.tf + S.data[m.i].time : null;
-  if (S.brkSeen === undefined) { S.brkSeen = key; return; }
-  if (key && key !== S.brkSeen) { S.brkSeen = key; toast(`${m.dir > 0 ? 'Breakout UP (green)' : 'Breakdown (red)'} ${S.symbol} ${S.tf} @ ${fmtP(m.p)} · ${m.weak ? 'weak candle' : 'strong candle'}`); }
 }
 function beepSig(buy) {
   if (!S.sgc.sound) return;
@@ -1727,7 +1870,7 @@ function notifySig(g) {                          // alert when a signal prints o
 }
 const SG_FIELDS = [['kl', 'Stochastic %K length', 2, 1], ['ks', '%K smoothing', 1, 1], ['ds', '%D smoothing', 1, 1], ['lo', 'Oversold level', 0, 1], ['hi', 'Overbought level', 50, 1], ['ml', 'Momentum length', 1, 1], ['look', 'Zone lookback (bars)', 1, 1], ['slLook', 'Stop-loss: lookback (bars)', 1, 1], ['slBuf', 'Stop-loss: buffer (x ATR)', 0, 0.05], ['slMin', 'Stop-loss: minimum size (x ATR)', 0.1, 0.1], ['rr', 'Take-profit R:R (reward : risk)', 0.5, 0.1], ['showN', 'Show last N trades', 1, 1]];
 const SM_FIELDS = [['obk', 'Order block: impulse >= x ATR', 0.5, 0.1], ['strongK', 'Strong OB: impulse >= x ATR', 1, 0.1], ['tol', 'Equal highs/lows tolerance (x ATR)', 0.05, 0.05], ['bins', 'Volume profile rows', 10, 1]];
-const BK_FIELDS = [['pv', 'Swing strength (bars each side)', 2, 1], ['wk', 'Weak candle: body < x ATR', 0.1, 0.1], ['maxLines', 'Active lines per side', 1, 1]];
+const BK_FIELDS = [['pv', 'Swing strength (bars each side)', 2, 1]];
 function notifyScalp(sc) {                       // toast when a fresh signal appears on the newest closed candle
   const t = sc.trades[sc.trades.length - 1], key = t && t.i === S.data.length - (S.m.p === 'fx' ? 1 : 2) ? S.symbol + S.tf + S.data[t.i].time : null;
   if (S.scSeen === undefined) { S.scSeen = key; return; }
@@ -1792,6 +1935,24 @@ function buildHeader() {
     } else { const f = SG_FIELDS.find(x => x[0] === k); let v = parseFloat(t.value); if (isNaN(v) || v < f[2]) v = f[2]; if (k === 'lo') v = Math.min(v, 49); if (k === 'hi') v = Math.min(v, 100); S.sgc[k] = f[3] === 1 ? Math.round(v) : Math.round(v * 100) / 100; t.value = S.sgc[k]; if (k === 'lo' || k === 'hi' || k === 'ml') dropInd('sig'); }
     store.set('sgc', S.sgc); S.sigSeen = undefined; syncIndicators();
   });
+  (function buildBtlGrid() {
+    const g = $('#btl-grid'); if (!g) return;
+    g.innerHTML = BTL_FIELDS.map(f => {
+      if (f[0] === 'h') return `<div class="sg-h">${f[1]}</div>`;
+      const [k, l, t, a, b] = f, v = S.btc[k];
+      if (t === 'chk') return `<label class="chk"><input type="checkbox" data-bt="${k}"${v ? ' checked' : ''}> ${l}</label>`;
+      if (t === 'sel') return `<label>${l}<select data-bt="${k}">${a.map(o => `<option${o === v ? ' selected' : ''}>${o}</option>`).join('')}</select></label>`;
+      return `<label>${l}<input type="number" data-bt="${k}" min="${a}" step="${b}" value="${v}"></label>`;
+    }).join('');
+    g.addEventListener('change', e => {
+      const t = e.target, k = t.dataset.bt; if (!k) return;
+      const f = BTL_FIELDS.find(x => x[0] === k);
+      if (t.type === 'checkbox') S.btc[k] = t.checked;
+      else if (f[2] === 'sel') S.btc[k] = t.value;
+      else { let v = parseFloat(t.value); if (isNaN(v) || v < f[3]) v = f[3]; if (k === 'minConf') v = Math.min(3, v); if (k === 'look') v = Math.min(20, v); if (k === 'volLook') v = Math.min(5000, v); if (f[4] === 1) v = Math.round(v); S.btc[k] = v; t.value = v; }
+      store.set('btc', S.btc); S.btlSeen = undefined; fillIndicators();
+    });
+  })();
   $('#sm-grid').innerHTML = SM_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-sm="${k}" min="${mn}" step="${st}" value="${S.mcfg[k]}"></label>`).join('') +
     `<label class="chk"><input type="checkbox" data-sm="onlyStrong"${S.mcfg.onlyStrong ? ' checked' : ''}> Show only strong order blocks</label>`;
   $('#sm-grid').addEventListener('change', e => {
@@ -1801,7 +1962,7 @@ function buildHeader() {
     store.set('mcfg', S.mcfg); fillIndicators();
   });
   $('#bk-grid').innerHTML = BK_FIELDS.map(([k, l, mn, st]) => `<label>${l}<input type="number" data-bk="${k}" min="${mn}" step="${st}" value="${S.bcfg[k]}"></label>`).join('') +
-    `<label class="chk"><input type="checkbox" data-bk="showWeak"${S.bcfg.showWeak ? ' checked' : ''}> Mark weak-candle breakouts</label>`;
+    '';
   $('#bk-grid').addEventListener('change', e => {
     const t = e.target, k = t.dataset.bk; if (!k) return;
     if (t.type === 'checkbox') S.bcfg[k] = t.checked;
@@ -1922,8 +2083,8 @@ function analyze() {
   add('Strong order blocks', `${obAbove ? 'above ' + fmtP(obAbove.lo) + '–' + fmtP(obAbove.hi) + ' (' + obAbove.type + ')' : 'none above'} · ${obBelow ? 'below ' + fmtP(obBelow.lo) + '–' + fmtP(obBelow.hi) + ' (' + obBelow.type + ')' : 'none below'}`, 0, false);
   const pools = computeLiquidity(d, S.bcfg.pv, S.mcfg.tol).pools, lqUp = pools.filter(c => c.p > price).sort((a, b) => a.p - b.p)[0], lqDn = pools.filter(c => c.p < price).sort((a, b) => b.p - a.p)[0];
   add('Nearest liquidity', `${lqUp ? 'above ' + fmtP(lqUp.p) + ' (EQH ×' + lqUp.n + ')' : 'none above'} · ${lqDn ? 'below ' + fmtP(lqDn.p) + ' (EQL ×' + lqDn.n + ')' : 'none below'}`, 0, false);
-  const bo = computeBreakouts(d, S.bcfg).last;
-  if (bo) { const ago = n - bo.i; add('Last breakout', `${bo.dir > 0 ? 'Up (green)' : 'Down (red)'} · ${bo.weak ? 'weak' : 'strong'} candle · ${ago} bars ago`, 0, false); }
+  const bt = computeBTL(d, S.btc), lastB = bt.sigs[bt.sigs.length - 1];
+  add('BTL + FBO + Boxes', `${lastB ? 'last ' + (lastB.dir > 0 ? 'BUY' : 'SELL') + ' ' + (n - lastB.i) + ' bars ago (' + lastB.kinds.length + ' confirmations)' : 'no confirmed signal'} · ${bt.T.marks.length} trendline breaks · ${bt.F.length} SFP · ${bt.B.marks.length} box breaks`, 0, false);
   const pb = (price - B.lo[n]) / (B.up[n] - B.lo[n]);
   const bw = B.up.map((u, i) => u == null ? null : (u - B.lo[i]) / B.mid[i]).filter(x => x != null).slice(-120);
   const bwNow = bw[bw.length - 1], rank = bw.filter(x => x <= bwNow).length / bw.length;
@@ -2006,5 +2167,5 @@ if (EMBED) window.addEventListener('message', e => {
 });
 const lyEl = $('#layouts');
 if (lyEl && window.mountLayouts) window.mountLayouts(lyEl, 1, n => { location.href = n === 1 ? 'index.html' : `multi.html?n=${n}&s=${encodeURIComponent(S.symbol)}`; });
-window.__mc = { S, chart, candle, t2x, fireSig, MTF, getCw: () => cw, getCh: () => ch };   // handy for debugging
+window.__mc = { S, chart, candle, t2x, fireSig, fireBTL, MTF, getCw: () => cw, getCh: () => ch };   // handy for debugging
 })();

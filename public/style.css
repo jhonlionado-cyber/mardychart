@@ -271,3 +271,6 @@ html.embed #btn-cal{display:none}
 .cal-speed{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
 .cal-speed label{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .cal-speed select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 6px;outline:none;max-width:190px}
+
+.sg-h{grid-column:1/-1;margin-top:8px;padding-top:6px;border-top:1px solid var(--line);font-weight:700;color:var(--text);font-size:12px;text-transform:uppercase;letter-spacing:.5px}
+.sc-grid select{width:auto;max-width:130px}

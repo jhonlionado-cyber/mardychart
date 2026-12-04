@@ -7,7 +7,7 @@
 <meta name="description" content="Free live charts for crypto, gold, silver, forex, indices and stocks. Draw trend lines, Fibonacci and rectangles, add indicators and get an instant technical analysis summary. No sign-up.">
 <meta name="theme-color" content="#0e1117">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232962ff'/%3E%3Cpath d='M6 22l6-7 5 4 9-11' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=30">
+<link rel="stylesheet" href="style.css?v=32">
 </head>
 <body>
 <header id="top">
@@ -50,7 +50,6 @@
       <label><input type="checkbox" data-ind="scalp"> <i style="background:#ffa500"></i> Gold 5m Scalp Signals</label>
       <details class="sc-cfg"><summary>Scalp settings</summary><div id="sc-grid"></div></details>
       <hr>
-      <label><input type="checkbox" data-ind="tl"> <i style="background:#ff9800"></i> Auto trend lines (R→R, S→S)</label>
       <hr>
       <label><input type="checkbox" data-ind="mtf"> <i style="background:linear-gradient(90deg,#ff7043,#29b6f6)"></i> 4H trend lines + previous 4H candle high / low</label>
       <details class="sc-cfg"><summary>Higher-timeframe settings</summary><div id="mtf-grid" class="sc-grid"></div></details>
@@ -64,8 +63,9 @@
       <label><input type="checkbox" data-ind="vp"> <i style="background:#ff9800"></i> Volume profile (POC, value area)</label>
       <details class="sc-cfg"><summary>Smart-money settings</summary><div id="sm-grid" class="sc-grid"></div></details>
       <hr>
-      <label><input type="checkbox" data-ind="brk"> <i style="background:#26a69a"></i> Breakout lines (green / red)</label>
-      <details class="sc-cfg"><summary>Breakout settings</summary><div id="bk-grid" class="sc-grid"></div></details>
+      <label><input type="checkbox" data-ind="btl"> <i style="background:linear-gradient(90deg,#ff1744,#00c853)"></i> BTL + FBO + Boxes (trendline breakouts, false breakouts, breakout boxes, confirmed Buy/Sell)</label>
+      <details class="sc-cfg"><summary>BTL + FBO + Boxes settings</summary><div id="btl-grid" class="sc-grid"></div></details>
+      <details class="sc-cfg"><summary>Swing settings</summary><div id="bk-grid" class="sc-grid"></div></details>
       <hr>
       <label><input type="checkbox" data-ind="zz"> <i style="background:linear-gradient(90deg,#00c853,#ff1744)"></i> ZigZag (green up / red down)</label>
       <div class="cfg">Depth <input type="number" data-cfg="zzd" min="2" max="200" step="1"> Deviation <input type="number" data-cfg="zzv" min="0" step="1"> Backstep <input type="number" data-cfg="zzb" min="0" max="50" step="1"></div>
@@ -123,7 +123,7 @@ window.addEventListener('error', function (e) {
 <script src="layouts.js?v=9"></script>
 <script src="news.js?v=9"></script>
 <script src="online.js?v=26"></script>
-<script src="app.js?v=31"></script>
+<script src="app.js?v=33"></script>
 <noscript><p style="padding:20px">Mardychart needs JavaScript enabled.</p></noscript>
 </body>
 </html>
