@@ -65,6 +65,7 @@ const store = {
 
 const S = {
   symbol: 'BTCUSDT',
+  cal: 0,                          // your own shift (broker price - our price) saved per symbol by the "Match" tool
   adj: null,                       // futures-to-spot price shift in use (gold / silver), null when not aligned
   tf: '1h',
   data: [],
@@ -613,7 +614,7 @@ async function loadMtf(force) {
     const mm = Object.assign({}, S.m); delete mm.src;                          // do not disturb the main chart's data source
     const data = await PROV[S.m.p].klines(mm, tf, 0, 500);
     if (key !== mtfKey()) return;
-    if (S.adj != null && S.m.ref) adjustBars(data, S.adj);
+    if ((S.adj != null && S.m.ref) || S.cal) adjustBars(data, (S.m.ref && S.adj != null ? S.adj : 0) - S.cal);
     MTF.data = data; MTF.key = key; MTF.trend = computeTrend(data, S.bcfg.pv); dirty = true;
   } catch { /* try again on the next tick */ } finally { MTF.loading = false; }
 }
@@ -1011,6 +1012,7 @@ async function load(first = false) {
         if (Math.abs(a) < raw * 0.03) { S.adj = a; adjustBars(data, a); }
       } catch { /* no spot feed: keep the futures prices */ }
     }
+    S.cal = +store.get('cal.' + S.symbol, 0) || 0; if (S.cal) adjustBars(data, -S.cal);
     S.data = data;
     store.set('symbol', S.symbol); store.set('tf', S.tf);
     if (!EMBED) history.replaceState(null, '', `#${S.symbol}/${S.tf}`);
@@ -1060,7 +1062,7 @@ async function loadMore() {
   try {
     const older = await PROV[S.m.p].klines(S.m, S.tf, S.data[0].time);
     if (tok !== loadTok) return;
-    if (S.adj != null) adjustBars(older, S.adj);
+    if (S.adj != null || S.cal) adjustBars(older, (S.adj || 0) - S.cal);
     if (!older.length) { noMore = true; return; }
     const r = ts.getVisibleLogicalRange();
     S.data = older.concat(S.data);
@@ -1088,7 +1090,7 @@ function stopSpot() { if (SPOT.stop) { SPOT.stop(); SPOT.stop = null; } SPOT.pri
 function startSpot(m) {
   stopSpot(); if (!m.ref) return;
   let ws, dead = false, retry = 0, timer = 0, ping = 0, poll = 0;
-  const push = p => { if (dead || !(p > 0)) return; SPOT.price = p; SPOT.t = Date.now(); if (S.adj != null) onTick(p, 0); };
+  const push = p => { if (dead || !(p > 0)) return; SPOT.price = p; SPOT.t = Date.now(); if (S.adj != null) onTick(p + (S.cal || 0), 0); };
   const open = () => {
     const w = ws = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
     w.onopen = () => { retry = 0; w.send(JSON.stringify({ op: 'subscribe', args: [{ channel: 'index-tickers', instId: m.ref }] })); clearInterval(ping); ping = setInterval(() => { try { w.send('ping'); } catch {} }, 20000); };
@@ -1109,14 +1111,15 @@ function onTick(price, tMs) {                     // every trade: move the last 
   scheduleInd(); updatePrice(price); if (!hoverBar) updateLegend();
 }
 function onBar(bar) {
-  if (bar.tick != null) { if (S.adj != null && spotFresh()) return; return onTick(bar.tick - (S.adj || 0), bar.t); }   // aligned symbols follow the spot ticks
+  const shift = (S.cal || 0) - (S.adj || 0);                              // raw feed -> displayed prices (spot alignment + your own match)
+  if (bar.tick != null) { if (S.adj != null && spotFresh()) return; return onTick(bar.tick + shift, bar.t); }   // aligned symbols follow the spot ticks
   if (!S.data.length) return;
+  if (shift) bar = { time: bar.time, open: bar.open + shift, high: bar.high + shift, low: bar.low + shift, close: bar.close + shift, volume: bar.volume };
   if (S.adj != null) {
-    bar = { time: bar.time, open: bar.open - S.adj, high: bar.high - S.adj, low: bar.low - S.adj, close: bar.close - S.adj, volume: bar.volume };
-    const cur = S.data[S.data.length - 1];
+    const cur = S.data[S.data.length - 1], sp = SPOT.price == null ? null : SPOT.price + (S.cal || 0);
     if (spotFresh() && cur) {
       if (bar.time === cur.time) { cur.volume = bar.volume; if (IS.vol) IS.vol.update(volPoint(cur)); return; }   // price comes from the spot ticks, only volume from the futures candle
-      if (bar.time > cur.time) { bar.close = SPOT.price; bar.high = Math.max(bar.high, SPOT.price); bar.low = Math.min(bar.low, SPOT.price); }
+      if (bar.time > cur.time) { bar.close = sp; bar.high = Math.max(bar.high, sp); bar.low = Math.min(bar.low, sp); }
     }
   }
   const last = S.data[S.data.length - 1];
@@ -1150,6 +1153,35 @@ function renderTicker() {
   el.textContent = `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`; el.className = 'tk-chg ' + (ch >= 0 ? 'up' : 'down');
   pe.className = 'tk-price ' + (ch >= 0 ? 'up' : 'down'); $('#ticker').title = tip;
 }
+/* ---- "Match to MT5 / TradingView": you type the price your platform shows; we save the difference for this symbol ---- */
+function applyCal(delta) {
+  const last = S.data[S.data.length - 1]; if (!last) return;
+  if (!delta || !isFinite(delta)) return;
+  if (Math.abs(delta) > last.close * 0.03) { toast('That price is too far from this chart to be the same market'); return false; }
+  adjustBars(S.data, -delta); if (MTF.data) { adjustBars(MTF.data, -delta); MTF.trend = computeTrend(MTF.data, S.bcfg.pv); }
+  S.cal = Math.round(((S.cal || 0) + delta) * 1e8) / 1e8; store.set('cal.' + S.symbol, S.cal);
+  S.drawings.forEach(d => d.pts.forEach(pt => { pt.p += delta; })); saveDrawings();           // keep your drawings on the same candles
+  candle.setData(S.data); fillIndicators(); updatePrice(S.data[S.data.length - 1].close); updateLegend(); dirty = true;
+  return true;
+}
+function buildCal() {
+  const btn = $('#btn-cal'); if (!btn) return;
+  const pop = document.createElement('div'); pop.id = 'cal-pop'; pop.hidden = true;
+  pop.innerHTML = `<strong>Match to MT5 / TradingView</strong>
+    <p>Type the price your MT5 or TradingView shows for <b id="cal-sym"></b> <u>right now</u>. The whole chart shifts by the difference and the shift is remembered for this symbol.</p>
+    <div class="cal-row"><input id="cal-in" type="number" step="any" inputmode="decimal" placeholder="price on MT5 / TradingView"><button id="cal-go" class="btn primary">Match</button></div>
+    <div class="cal-info">Chart price now: <b id="cal-ours"></b> · shift in use: <b id="cal-cur"></b> <button id="cal-reset" class="btn">Reset</button></div>
+    <small>Brokers' gold / forex feeds differ from each other by a small fixed amount, so each platform needs its own match. Candles move together with the live price afterwards.</small>`;
+  document.body.appendChild(pop);
+  const refresh = () => { $('#cal-sym').textContent = S.symbol; const l = S.data[S.data.length - 1]; $('#cal-ours').textContent = l ? fmtP(l.close) : '-'; $('#cal-cur').textContent = S.cal ? (S.cal > 0 ? '+' : '') + fmtP(S.cal) : 'none'; };
+  btn.addEventListener('click', e => { e.stopPropagation(); pop.hidden = !pop.hidden; if (!pop.hidden) { const r = btn.getBoundingClientRect(); pop.style.top = r.bottom + 6 + 'px'; pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 348)) + 'px'; refresh(); $('#cal-in').focus(); } });
+  pop.addEventListener('click', e => e.stopPropagation());
+  document.addEventListener('click', () => { pop.hidden = true; });
+  const go = () => { const v = parseFloat($('#cal-in').value), l = S.data[S.data.length - 1]; if (!isFinite(v) || !l) return toast('Type the price you see on MT5 / TradingView'); if (applyCal(v - l.close)) { toast(`Matched: chart now shows ${fmtP(S.data[S.data.length - 1].close)}`); $('#cal-in').value = ''; refresh(); } };
+  $('#cal-go').addEventListener('click', go);
+  $('#cal-in').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  $('#cal-reset').addEventListener('click', () => { if (!S.cal) return toast('No shift in use'); applyCal(-S.cal); S.cal = 0; store.set('cal.' + S.symbol, 0); toast('Shift removed'); refresh(); });
+}
 let shownPrice = null;
 function updatePrice(p) {
   const el = $('#tk-price'); el.textContent = fmtP(p);
@@ -1170,7 +1202,7 @@ function updateLegend() {
   const b = hoverBar || S.data[S.data.length - 1]; if (!b) return;
   const cls = b.close >= b.open ? 'up' : 'down';
   const chg = ((b.close - b.open) / b.open * 100);
-  $('#legend').innerHTML = `<b>${S.symbol} · ${S.tf}</b>` + (S.adj != null ? `<span class="muted" title="Price aligned to the live spot index (OKX ${S.m.ref}), like MT5 / TradingView. The raw futures price runs ${fmtP(S.adj)} away from spot.">≈ spot</span>` : '') +
+  $('#legend').innerHTML = `<b>${S.symbol} · ${S.tf}</b>` + (S.cal ? `<span class="muted" title="Price shifted by ${fmtP(S.cal)} to match your MT5 / TradingView (click the target button next to the price to change)">matched</span>` : '') + (S.adj != null ? `<span class="muted" title="Price aligned to the live spot index (OKX ${S.m.ref}), like MT5 / TradingView. The raw futures price runs ${fmtP(S.adj)} away from spot.">≈ spot</span>` : '') +
     `<span><span class="k">O</span><span class="${cls}">${fmtP(b.open)}</span></span>` +
     `<span><span class="k">H</span><span class="${cls}">${fmtP(b.high)}</span></span>` +
     `<span><span class="k">L</span><span class="${cls}">${fmtP(b.low)}</span></span>` +
@@ -1697,7 +1729,7 @@ function buildHeader() {
   $('#tfs').innerHTML = TFS.map(([k]) => `<button data-tf="${k}">${k}</button>`).join('');
   $('#tfs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled || b.dataset.tf === S.tf) return; S.tf = b.dataset.tf; load(); });
   syncTfButtons();
-  buildPicker();
+  buildPicker(); buildCal();
 
   // indicators menu
   const menu = $('#ind-menu'), btn = $('#btn-ind');

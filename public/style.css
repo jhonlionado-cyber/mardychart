@@ -255,3 +255,15 @@ html.embed #top{min-height:42px;padding:4px 8px;gap:8px}
 .tk-price.tk-dn{animation:tkdn .55s ease-out}
 @keyframes tkup{0%{color:#00e676;text-shadow:0 0 10px rgba(0,230,118,.7)}100%{text-shadow:none}}
 @keyframes tkdn{0%{color:#ff5252;text-shadow:0 0 10px rgba(255,82,82,.7)}100%{text-shadow:none}}
+
+/* ---------- match price to MT5 / TradingView ---------- */
+html.embed #btn-cal{display:none}
+#cal-pop{position:fixed;z-index:95;width:340px;max-width:calc(100vw - 16px);background:var(--panel2);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:14px}
+#cal-pop[hidden]{display:none}
+#cal-pop p{margin:6px 0 10px;color:var(--muted);font-size:13px}
+#cal-pop small{display:block;margin-top:10px;color:var(--muted);font-size:11.5px}
+.cal-row{display:flex;gap:8px}
+.cal-row input{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:15px;outline:none}
+.cal-row input:focus{border-color:var(--accent)}
+.cal-info{margin-top:10px;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cal-info .btn{padding:2px 8px;font-size:12px}
