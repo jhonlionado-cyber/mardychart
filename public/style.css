@@ -267,3 +267,7 @@ html.embed #btn-cal{display:none}
 .cal-row input:focus{border-color:var(--accent)}
 .cal-info{margin-top:10px;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .cal-info .btn{padding:2px 8px;font-size:12px}
+
+.cal-speed{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
+.cal-speed label{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.cal-speed select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 6px;outline:none;max-width:190px}

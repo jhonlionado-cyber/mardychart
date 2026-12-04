@@ -65,6 +65,7 @@ const store = {
 
 const S = {
   symbol: 'BTCUSDT',
+  steady: +store.get('steady', 0) || 0,   // 0 = every tick, otherwise show the live price at most once per this many ms
   cal: 0,                          // your own shift (broker price - our price) saved per symbol by the "Match" tool
   adj: null,                       // futures-to-spot price shift in use (gold / silver), null when not aligned
   tf: '1h',
@@ -1107,8 +1108,21 @@ function onTick(price, tMs) {                     // every trade: move the last 
   const last = S.data[n - 1]; if (tMs && tMs / 1000 >= last.time + iv()) return;     // belongs to a candle that has not been announced yet
   if (price === last.close) return;
   last.close = price; if (price > last.high) last.high = price; if (price < last.low) last.low = price;
+  scheduleInd(); liveRender();
+}
+/* ---- Update speed: "steady" shows the live candle + header price at most once per S.steady ms (the data itself still updates every tick) ---- */
+let liveTimer = 0, liveLast = 0;
+function doLiveRender() {
+  liveLast = performance.now(); liveTimer = 0;
+  const last = S.data[S.data.length - 1]; if (!last) return;
   candle.update({ time: last.time, open: last.open, high: last.high, low: last.low, close: last.close });
-  scheduleInd(); updatePrice(price); if (!hoverBar) updateLegend();
+  if (IS.vol) IS.vol.update(volPoint(last));
+  updatePrice(last.close); if (!hoverBar) updateLegend();
+}
+function liveRender() {
+  if (!S.steady) return doLiveRender();
+  const wait = S.steady - (performance.now() - liveLast);
+  if (wait <= 0) doLiveRender(); else if (!liveTimer) liveTimer = setTimeout(doLiveRender, wait);
 }
 function onBar(bar) {
   const shift = (S.cal || 0) - (S.adj || 0);                              // raw feed -> displayed prices (spot alignment + your own match)
@@ -1131,8 +1145,7 @@ function onBar(bar) {
     if (o && o.time === bar.time && (o.close !== bar.close || o.high !== bar.high || o.low !== bar.low)) { S.data[i] = bar; candle.setData(S.data); scheduleInd(); }
     return;
   }
-  candle.update(bar); if (IS.vol) IS.vol.update(volPoint(bar));
-  scheduleInd(); updatePrice(bar.close); updateLegend();
+  scheduleInd(); liveRender();
 }
 let tickerT = 0, t24 = null;
 async function loadTicker() {
@@ -1148,7 +1161,7 @@ function renderTicker() {
   else if (t && !isNaN(t.chg)) { ch = t.chg; tip = `24h high ${fmtP(t.hi)} · low ${fmtP(t.lo)} · volume ${fmtVol(t.vol)}`; }
   else { const ref = d[Math.max(0, d.length - 1 - Math.round(86400 / iv()))]; ch = (last - ref.close) / ref.close * 100; tip = 'Change over the last 24h'; }
   const el = $('#tk-chg'), pe = $('#tk-price');
-  pe.textContent = fmtP(last);
+  pe.textContent = fmtP(S.steady && shownPrice != null ? shownPrice : last);     // steady mode: keep the paced price
   if (ch == null || isNaN(ch)) { el.textContent = ''; pe.className = 'tk-price'; return; }
   el.textContent = `${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%`; el.className = 'tk-chg ' + (ch >= 0 ? 'up' : 'down');
   pe.className = 'tk-price ' + (ch >= 0 ? 'up' : 'down'); $('#ticker').title = tip;
@@ -1167,10 +1180,11 @@ function applyCal(delta) {
 function buildCal() {
   const btn = $('#btn-cal'); if (!btn) return;
   const pop = document.createElement('div'); pop.id = 'cal-pop'; pop.hidden = true;
-  pop.innerHTML = `<strong>Match to MT5 / TradingView</strong>
+  pop.innerHTML = `<strong>Match price &amp; speed</strong>
     <p>Type the price your MT5 or TradingView shows for <b id="cal-sym"></b> <u>right now</u>. The whole chart shifts by the difference and the shift is remembered for this symbol.</p>
     <div class="cal-row"><input id="cal-in" type="number" step="any" inputmode="decimal" placeholder="price on MT5 / TradingView"><button id="cal-go" class="btn primary">Match</button></div>
     <div class="cal-info">Chart price now: <b id="cal-ours"></b> · shift in use: <b id="cal-cur"></b> <button id="cal-reset" class="btn">Reset</button></div>
+    <div class="cal-speed"><label>Price update speed <select id="cal-speed"><option value="0">Real-time (every tick)</option><option value="1000">Steady (once per second)</option><option value="3000">Calm (every 3 seconds)</option></select></label></div>
     <small>Brokers' gold / forex feeds differ from each other by a small fixed amount, so each platform needs its own match. Candles move together with the live price afterwards.</small>`;
   document.body.appendChild(pop);
   const refresh = () => { $('#cal-sym').textContent = S.symbol; const l = S.data[S.data.length - 1]; $('#cal-ours').textContent = l ? fmtP(l.close) : '-'; $('#cal-cur').textContent = S.cal ? (S.cal > 0 ? '+' : '') + fmtP(S.cal) : 'none'; };
@@ -1178,6 +1192,8 @@ function buildCal() {
   pop.addEventListener('click', e => e.stopPropagation());
   document.addEventListener('click', () => { pop.hidden = true; });
   const go = () => { const v = parseFloat($('#cal-in').value), l = S.data[S.data.length - 1]; if (!isFinite(v) || !l) return toast('Type the price you see on MT5 / TradingView'); if (applyCal(v - l.close)) { toast(`Matched: chart now shows ${fmtP(S.data[S.data.length - 1].close)}`); $('#cal-in').value = ''; refresh(); } };
+  $('#cal-speed').value = String(S.steady || 0);
+  $('#cal-speed').addEventListener('change', e => { S.steady = +e.target.value; store.set('steady', S.steady); doLiveRender(); toast(S.steady ? `Steady: price shown once every ${S.steady / 1000}s` : 'Real-time: every tick'); });
   $('#cal-go').addEventListener('click', go);
   $('#cal-in').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   $('#cal-reset').addEventListener('click', () => { if (!S.cal) return toast('No shift in use'); applyCal(-S.cal); S.cal = 0; store.set('cal.' + S.symbol, 0); toast('Shift removed'); refresh(); });
